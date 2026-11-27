@@ -55,12 +55,12 @@ da installare oltre alle librerie grafiche di sistema).
 
 1. ~~Base: dispositivi, cavi, IP, ARP, ICMP, switch, hub, router con rotte statiche~~
 2. ~~CLI IOS, VLAN, trunk, router-on-a-stick, DHCP (+relay), DNS, traceroute, finestre dispositivo~~
-3. Routing dinamico: RIP v2, OSPF area singola
+3. Routing dinamico: RIP v2
 4. ACL standard ed estese, NAT/PAT
-5. Switch multilayer (L3), STP, EtherChannel, port-security
-6. HTTP + browser web nel Desktop, e-mail, FTP
-7. Wireless (access point, laptop Wi-Fi), IPv6, cavi seriali/fibra
-8. Attività con verifica automatica per il docente
+5. ## zSwitch multilayer (L3), STP, EtherChannel, port-security
+6. ## HTTP + browser web nel Desktop, e-mail, FTP
+7. Wireless (access point, laptop Wi-Fi, smartphone), IPv6, cavi seriali/fibra
+8. ## Attività con verifica automatica per il docente
 9. Pacchetti per le distribuzioni (AppImage, Flatpak, .deb) e build Windows
 
 Per i test dell'interfaccia: `NPT_APRI=Router0@cli,PC0@prompt` apre le finestre indicate all'avvio
