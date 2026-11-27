@@ -423,7 +423,7 @@ fn dns_resolution_and_ping_by_name() {
         s.dns_records.push(("www.scuola.it".into(), ip("192.168.2.10")));
     }
     net.device_mut(pc0).unwrap().dns_server = Some(ip("192.168.2.10"));
-    assert_eq!(net.resolve_blocking(pc0, "WWW.scuola.it"), Ok(ip("192.168.2.10")));
+    assert_eq!(net.resolve_blocking(pc0, "WWW.scuola.it"), Ok(ip("192.168.2.10").into()));
     assert!(net.resolve_blocking(pc0, "nonesiste.it").is_err());
 }
 
@@ -432,8 +432,8 @@ fn traceroute_lists_each_hop() {
     let (mut net, pc0, _, _) = routed();
     let hops = net.traceroute(pc0, ip("192.168.2.10"), 30).unwrap();
     assert_eq!(hops.len(), 2);
-    assert_eq!(hops[0].from, Some(ip("192.168.1.1")));
-    assert_eq!(hops[1].from, Some(ip("192.168.2.10")));
+    assert_eq!(hops[0].from, Some(ip("192.168.1.1").into()));
+    assert_eq!(hops[1].from, Some(ip("192.168.2.10").into()));
     assert!(hops[1].reached);
 }
 
@@ -610,4 +610,365 @@ fn host_prompt_commands() {
     let out = run(&mut net, pc0, "ping 10.9.9.9");
     assert!(out.contains("non raggiungibile") && out.contains("Persi = 4"), "{out}");
     assert!(run(&mut net, pc0, "pippo").contains("non è riconosciuto"));
+}
+
+// ----------------------------------------------------------------------
+// Cavi seriali e fibra
+// ----------------------------------------------------------------------
+
+use crate::sim::CableKind;
+
+#[test]
+fn router_to_router_uses_serial_backbone() {
+    let mut net = Network::new();
+    let r0 = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let r1 = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let pc = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    let l = net.connect_auto(r0, r1).unwrap();
+    let link = &net.links[&l];
+    assert_eq!(link.cable, CableKind::Serial);
+    assert!(net.devices[&r0].interfaces[link.a.iface].name.starts_with("Serial"));
+    // Un PC verso un router usa una porta Ethernet e il cavo incrociato.
+    let l2 = net.connect_auto(pc, r0).unwrap();
+    assert_eq!(net.links[&l2].cable, CableKind::CopperCross);
+    // Seriale ↔ Ethernet non è ammesso, la fibra solo su porte Gigabit.
+    let se = net.devices[&r0].iface_by_name("se0/0/1").unwrap();
+    let pc2 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    assert!(net.connect(Endpoint { device: r0, iface: se }, Endpoint { device: pc2, iface: 0 }).is_err());
+    let sw = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    let gi = net.devices[&sw].iface_by_name("gi0/1").unwrap();
+    let fa = net.devices[&sw].iface_by_name("fa0/1").unwrap();
+    assert!(net.connect_with(Endpoint { device: pc2, iface: 0 }, Endpoint { device: sw, iface: fa }, Some(CableKind::Fiber)).is_err());
+    let r0g = net.devices[&r0].iface_by_name("g0/2").unwrap();
+    assert!(net.connect_with(Endpoint { device: r0, iface: r0g }, Endpoint { device: sw, iface: gi }, Some(CableKind::Fiber)).is_ok());
+}
+
+/// PC0 — R0 =seriale= R1 =seriale= R2 — PC1, configurati da CLI.
+fn three_routers() -> (Network, DeviceId, [DeviceId; 3], DeviceId) {
+    let mut net = Network::new();
+    let pc0 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    let r: [DeviceId; 3] = std::array::from_fn(|_| net.add_device(DeviceKind::Router, [0.0, 0.0]));
+    let pc1 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    net.connect_auto(pc0, r[0]).unwrap();
+    net.connect_auto(r[0], r[1]).unwrap(); // R0 Se0/0/0 — R1 Se0/0/0
+    net.connect_auto(r[1], r[2]).unwrap(); // R1 Se0/0/1 — R2 Se0/0/0
+    net.connect_auto(r[2], pc1).unwrap();
+    set_ip(&mut net, pc0, 0, "192.168.1.10/24");
+    set_ip(&mut net, pc1, 0, "192.168.3.10/24");
+    net.device_mut(pc0).unwrap().gateway = Some(ip("192.168.1.1"));
+    net.device_mut(pc1).unwrap().gateway = Some(ip("192.168.3.1"));
+    let mut s = CliSession::new();
+    cli(&mut net, r[0], &mut s, "en\nconf t\nint g0/0\nip add 192.168.1.1 255.255.255.0\nno sh\nint s0/0/0\nip add 10.0.0.1 255.255.255.252\nclock rate 64000\nno sh\nend");
+    let mut s = CliSession::new();
+    cli(&mut net, r[1], &mut s, "en\nconf t\nint s0/0/0\nip add 10.0.0.2 255.255.255.252\nno sh\nint s0/0/1\nip add 10.0.0.5 255.255.255.252\nno sh\nend");
+    let mut s = CliSession::new();
+    cli(&mut net, r[2], &mut s, "en\nconf t\nint s0/0/0\nip add 10.0.0.6 255.255.255.252\nno sh\nint g0/0\nip add 192.168.3.1 255.255.255.0\nno sh\nend");
+    (net, pc0, r, pc1)
+}
+
+#[test]
+fn serial_link_carries_traffic_without_arp() {
+    let (mut net, _, r, _) = three_routers();
+    let mut s = CliSession::new();
+    let out = cli(&mut net, r[0], &mut s, "en\nping 10.0.0.2");
+    assert!(out.contains("Success rate is 100 percent"), "{out}");
+    // Sul seriale non c'è ARP e i frame viaggiano in HDLC.
+    assert!(net.devices[&r[0]].state.arp_table.is_empty());
+    assert!(net.events.iter().any(|e| e.frame.as_ref().is_some_and(|f| f.hdlc)));
+}
+
+#[test]
+fn rip_v2_converges_across_three_routers() {
+    let (mut net, pc0, r, _) = three_routers();
+    net.ping(pc0, ip("192.168.3.10")).unwrap();
+    net.run_until_idle(200);
+    assert!(matches!(last_ping(&net), PingStatus::Failed(_)), "senza routing non deve funzionare");
+
+    for (dev, nets) in [(r[0], "192.168.1.0\nnetwork 10.0.0.0"), (r[1], "10.0.0.0"), (r[2], "10.0.0.0\nnetwork 192.168.3.0")] {
+        let mut s = CliSession::new();
+        let out = cli(&mut net, dev, &mut s, &format!("en\nconf t\nrouter rip\nversion 2\nno auto-summary\nnetwork {nets}\nend"));
+        assert!(!out.contains('%'), "{out}");
+    }
+    let mut s = CliSession::new();
+    let route = cli(&mut net, r[0], &mut s, "en\nshow ip route");
+    assert!(route.contains("R    192.168.3.0/24 [120/2] via 10.0.0.2"), "{route}");
+    assert!(route.contains("R    10.0.0.4/30 [120/1]"), "{route}");
+    let proto = cli(&mut net, r[0], &mut s, "show ip protocols");
+    assert!(proto.contains("send version 2, receive version 2") && proto.contains("10.0.0.2"), "{proto}");
+    let run = cli(&mut net, r[0], &mut s, "show run");
+    assert!(run.contains("router rip\n version 2\n network 192.168.1.0\n network 10.0.0.0\n no auto-summary"), "{run}");
+
+    let mut h = String::new();
+    h.push_str(&crate::hostcmd::run_host_command(&mut net, pc0, "ping 192.168.3.10"));
+    assert!(h.contains("Ricevuti = 4"), "{h}");
+
+    // Spegnendo il collegamento centrale le rotte RIP spariscono.
+    let mut s = CliSession::new();
+    cli(&mut net, r[1], &mut s, "en\nconf t\nint s0/0/1\nshutdown\nend");
+    net.converge();
+    assert!(net.devices[&r[0]].lookup_route(ip("192.168.3.10")).is_none());
+}
+
+#[test]
+fn rip_version_mismatch_is_ignored() {
+    let (mut net, _, r, _) = three_routers();
+    let mut s = CliSession::new();
+    cli(&mut net, r[0], &mut s, "en\nconf t\nrouter rip\nversion 2\nnetwork 10.0.0.0\nnetwork 192.168.1.0\nend");
+    let mut s = CliSession::new();
+    cli(&mut net, r[1], &mut s, "en\nconf t\nrouter rip\nversion 1\nnetwork 10.0.0.0\nend");
+    net.converge();
+    assert!(net.devices[&r[1]].state.rip_routes.is_empty());
+    assert!(net.events.iter().any(|e| e.info.contains("ignorato")));
+}
+
+// ----------------------------------------------------------------------
+// ACL
+// ----------------------------------------------------------------------
+
+#[test]
+fn standard_acl_blocks_source_network() {
+    let (mut net, pc0, r, pc1) = routed();
+    let pc2 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    net.connect(Endpoint { device: pc2, iface: 0 }, Endpoint { device: r, iface: 2 }).unwrap();
+    set_ip(&mut net, r, 2, "172.16.0.1/16");
+    set_ip(&mut net, pc2, 0, "172.16.0.10/16");
+    net.device_mut(pc2).unwrap().gateway = Some(ip("172.16.0.1"));
+    let mut s = CliSession::new();
+    let out = cli(
+        &mut net,
+        r,
+        &mut s,
+        "en\nconf t\naccess-list 10 deny 192.168.1.0 0.0.0.255\naccess-list 10 permit any\nint g0/1\nip access-group 10 out\nend",
+    );
+    assert!(!out.contains('%'), "{out}");
+    net.ping(pc0, ip("192.168.2.10")).unwrap();
+    net.run_until_idle(200);
+    match last_ping(&net) {
+        PingStatus::Failed(m) => assert!(m.contains("prohibited"), "{m}"),
+        st => panic!("{st:?}"),
+    }
+    net.ping(pc2, ip("192.168.2.10")).unwrap();
+    net.run_until_idle(200);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    let acl = cli(&mut net, r, &mut s, "show access-lists");
+    assert!(acl.contains("10 deny 192.168.1.0 0.0.0.255 (1 match(es))"), "{acl}");
+    assert!(acl.contains("20 permit any (1 match(es))"), "{acl}");
+    let _ = pc1;
+}
+
+#[test]
+fn extended_named_acl_filters_icmp_echo() {
+    let (mut net, pc0, r, pc1) = routed();
+    let mut s = CliSession::new();
+    let out = cli(
+        &mut net,
+        r,
+        &mut s,
+        "en\nconf t\nip access-list extended NO-PING\n deny icmp host 192.168.1.10 192.168.2.0 0.0.0.255 echo\n permit ip any any\nexit\nint g0/0\nip access-group NO-PING in\nend",
+    );
+    assert!(!out.contains('%'), "{out}");
+    net.ping(pc0, ip("192.168.2.10")).unwrap();
+    net.run_until_idle(200);
+    assert!(matches!(last_ping(&net), PingStatus::Failed(_)));
+    // Il traffico nell'altro verso passa: la risposta (echo-reply) non è bloccata.
+    net.ping(pc1, ip("192.168.1.10")).unwrap();
+    net.run_until_idle(200);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    let run = cli(&mut net, r, &mut s, "show run");
+    assert!(run.contains("ip access-list extended NO-PING\n deny icmp host 192.168.1.10 192.168.2.0 0.0.0.255 echo"), "{run}");
+    assert!(run.contains(" ip access-group NO-PING in"), "{run}");
+}
+
+// ----------------------------------------------------------------------
+// NAT / PAT
+// ----------------------------------------------------------------------
+
+/// LAN 192.168.1.0/24 — R0 (NAT) —(200.0.0.0/30)— ISP — Server 8.8.8.0/24. L'ISP non conosce le reti private.
+fn nat_lab() -> (Network, [DeviceId; 2], DeviceId, DeviceId, DeviceId) {
+    let mut net = Network::new();
+    let pcs: [DeviceId; 2] = std::array::from_fn(|_| net.add_device(DeviceKind::Pc, [0.0, 0.0]));
+    let sw = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    let r0 = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let isp = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let srv = net.add_device(DeviceKind::Server, [0.0, 0.0]);
+    for (i, pc) in pcs.iter().enumerate() {
+        net.connect_auto(*pc, sw).unwrap();
+        set_ip(&mut net, *pc, 0, &format!("192.168.1.{}/24", 10 + i));
+        net.device_mut(*pc).unwrap().gateway = Some(ip("192.168.1.1"));
+    }
+    net.connect_auto(sw, r0).unwrap();
+    net.connect_auto(r0, isp).unwrap();
+    net.connect_auto(srv, isp).unwrap();
+    set_ip(&mut net, srv, 0, "8.8.8.8/24");
+    net.device_mut(srv).unwrap().gateway = Some(ip("8.8.8.1"));
+    let mut s = CliSession::new();
+    cli(&mut net, isp, &mut s, "en\nconf t\nint s0/0/0\nip add 200.0.0.2 255.255.255.252\nno sh\nint g0/0\nip add 8.8.8.1 255.255.255.0\nno sh\nend");
+    let mut s = CliSession::new();
+    cli(&mut net, r0, &mut s, "en\nconf t\nint g0/0\nip add 192.168.1.1 255.255.255.0\nip nat inside\nno sh\nint s0/0/0\nip add 200.0.0.1 255.255.255.252\nip nat outside\nno sh\nexit\nip route 0.0.0.0 0.0.0.0 200.0.0.2\nend");
+    (net, pcs, r0, isp, srv)
+}
+
+#[test]
+fn pat_overload_on_outside_interface() {
+    let (mut net, pcs, r0, _, _) = nat_lab();
+    net.ping(pcs[0], ip("8.8.8.8")).unwrap();
+    net.run_until_idle(300);
+    assert!(matches!(last_ping(&net), PingStatus::Failed(_)), "senza NAT l'ISP non sa tornare");
+    let mut s = CliSession::new();
+    let out = cli(&mut net, r0, &mut s, "en\nconf t\naccess-list 1 permit 192.168.1.0 0.0.0.255\nip nat inside source list 1 interface s0/0/0 overload\nend");
+    assert!(!out.contains('%'), "{out}");
+    for pc in pcs {
+        net.ping(pc, ip("8.8.8.8")).unwrap();
+        net.run_until_idle(300);
+        assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    }
+    let tr = cli(&mut net, r0, &mut s, "show ip nat translations");
+    assert!(tr.contains("icmp 200.0.0.1:") && tr.contains("192.168.1.10:") && tr.contains("192.168.1.11:"), "{tr}");
+    assert_eq!(net.devices[&r0].state.nat_table.len(), 2);
+}
+
+#[test]
+fn static_nat_allows_inbound_ping() {
+    let (mut net, pcs, r0, _, srv) = nat_lab();
+    let mut s = CliSession::new();
+    cli(&mut net, r0, &mut s, "en\nconf t\nip nat inside source static 192.168.1.10 200.0.0.3\nend");
+    // L'ISP raggiunge 200.0.0.3 perché R0 risponde all'ARP... sul seriale l'ARP non serve: basta la rotta.
+    net.ping(srv, ip("200.0.0.3")).unwrap();
+    net.run_until_idle(300);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    net.ping(pcs[0], ip("8.8.8.8")).unwrap();
+    net.run_until_idle(300);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    // PC1 non ha una traduzione: il server non sa rispondergli.
+    net.ping(pcs[1], ip("8.8.8.8")).unwrap();
+    net.run_until_idle(300);
+    assert!(matches!(last_ping(&net), PingStatus::Failed(_)));
+}
+
+#[test]
+fn dynamic_nat_pool() {
+    let (mut net, pcs, r0, _, _) = nat_lab();
+    let mut s = CliSession::new();
+    let out = cli(
+        &mut net,
+        r0,
+        &mut s,
+        "en\nconf t\nip nat pool PUB 200.0.0.1 200.0.0.1 netmask 255.255.255.252\naccess-list 1 permit 192.168.1.0 0.0.0.255\nip nat inside source list 1 pool PUB\nend",
+    );
+    assert!(!out.contains('%'), "{out}");
+    net.ping(pcs[0], ip("8.8.8.8")).unwrap();
+    net.run_until_idle(300);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    // Pool di un solo indirizzo senza overload: il secondo PC resta senza traduzione.
+    net.ping(pcs[1], ip("8.8.8.8")).unwrap();
+    net.run_until_idle(300);
+    assert!(matches!(last_ping(&net), PingStatus::Failed(_)));
+    assert!(net.events.iter().any(|e| e.info.contains("esaurito")));
+}
+
+// ----------------------------------------------------------------------
+// IPv6
+// ----------------------------------------------------------------------
+
+#[test]
+fn ipv6_static_and_slaac_through_router() {
+    let mut net = Network::new();
+    let pc0 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    let r = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let pc1 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    net.connect_auto(pc0, r).unwrap();
+    net.connect_auto(pc1, r).unwrap();
+    let mut s = CliSession::new();
+    let out = cli(
+        &mut net,
+        r,
+        &mut s,
+        "en\nconf t\nipv6 unicast-routing\nint g0/0\nipv6 address 2001:db8:1::1/64\nno sh\nint g0/1\nipv6 address 2001:db8:2::1/64\nno sh\nend",
+    );
+    assert!(!out.contains('%'), "{out}");
+    // PC0: statico. PC1: automatico (SLAAC).
+    {
+        let d = net.device_mut(pc0).unwrap();
+        d.interfaces[0].ipv6.push("2001:db8:1::10/64".parse().unwrap());
+        d.ipv6_gateway = Some("2001:db8:1::1".parse().unwrap());
+    }
+    net.ipv6_autoconfig(pc1, 0);
+    net.run_until_idle(100);
+    let pc1_ip = net.devices[&pc1].interfaces[0].ipv6.first().copied().expect("SLAAC");
+    assert!(pc1_ip.to_string().starts_with("2001:db8:2:0:"), "{pc1_ip}");
+    assert!(net.devices[&pc1].ipv6_gateway.is_some_and(crate::addr::is_link_local6));
+
+    let out = crate::hostcmd::run_host_command(&mut net, pc0, &format!("ping {}", pc1_ip.addr));
+    assert!(out.contains("Ricevuti = 4"), "{out}");
+    assert!(net.devices[&pc0].state.nd_table.len() >= 1);
+    let tr = crate::hostcmd::run_host_command(&mut net, pc0, &format!("tracert {}", pc1_ip.addr));
+    assert!(tr.contains("2001:db8:1::1") && tr.contains("Rilevazione completata"), "{tr}");
+    let rt = cli(&mut net, r, &mut s, "show ipv6 route");
+    assert!(rt.contains("C   2001:DB8:1::/64"), "{rt}");
+
+    // Senza ipv6 unicast-routing il router non inoltra.
+    cli(&mut net, r, &mut s, "conf t\nno ipv6 unicast-routing\nend");
+    let out = crate::hostcmd::run_host_command(&mut net, pc0, &format!("ping {}", pc1_ip.addr));
+    assert!(out.contains("Ricevuti = 0"), "{out}");
+}
+
+// ----------------------------------------------------------------------
+// Wireless
+// ----------------------------------------------------------------------
+
+#[test]
+fn wireless_clients_join_ap_and_get_dhcp() {
+    let mut net = Network::new();
+    let srv = net.add_device(DeviceKind::Server, [0.0, 0.0]);
+    let sw = net.add_device(DeviceKind::Switch, [100.0, 0.0]);
+    let ap = net.add_device(DeviceKind::AccessPoint, [200.0, 0.0]);
+    let phone = net.add_device(DeviceKind::Smartphone, [300.0, 100.0]);
+    let laptop = net.add_device(DeviceKind::Laptop, [250.0, -100.0]);
+    let far = net.add_device(DeviceKind::Smartphone, [2000.0, 2000.0]);
+    net.connect_auto(srv, sw).unwrap();
+    net.connect_auto(ap, sw).unwrap();
+    set_ip(&mut net, srv, 0, "192.168.10.1/24");
+    {
+        let d = net.device_mut(srv).unwrap();
+        d.services.dhcp = true;
+        let mut p = crate::device::DhcpPool::new("wifi");
+        p.network = Some("192.168.10.0/24".parse().unwrap());
+        p.start = Some(ip("192.168.10.100"));
+        d.dhcp_pools.push(p);
+    }
+    // Lo smartphone chiede da solo l'indirizzo appena si associa.
+    net.converge();
+    assert_eq!(net.devices[&phone].state.assoc, Some(ap));
+    assert_eq!(net.devices[&far].state.assoc, None);
+    let ph_ip = net.devices[&phone].interfaces[0].ip.expect("DHCP via Wi-Fi");
+    assert_eq!(ph_ip.addr, ip("192.168.10.100"));
+
+    // Il laptop usa la scheda Wi-Fi con IP statico.
+    let wl = net.devices[&laptop].wireless_iface().unwrap();
+    set_ip(&mut net, laptop, wl, "192.168.10.50/24");
+    net.ping(laptop, ip("192.168.10.100")).unwrap();
+    net.run_until_idle(200);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    net.ping(laptop, ip("192.168.10.1")).unwrap();
+    net.run_until_idle(200);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+
+    // Con WPA2 e chiave sbagliata il laptop si disassocia.
+    {
+        let d = net.device_mut(ap).unwrap();
+        d.wifi.security = crate::device::WifiSecurity::Wpa2Psk;
+        d.wifi.key = "segreta123".into();
+    }
+    {
+        let d = net.device_mut(laptop).unwrap();
+        d.wifi.security = crate::device::WifiSecurity::Wpa2Psk;
+        d.wifi.key = "sbagliata".into();
+    }
+    net.converge();
+    assert_eq!(net.devices[&laptop].state.assoc, None);
+    net.device_mut(laptop).unwrap().wifi.key = "segreta123".into();
+    net.converge();
+    assert_eq!(net.devices[&laptop].state.assoc, Some(ap));
+    let out = crate::hostcmd::run_host_command(&mut net, laptop, "ipconfig");
+    assert!(out.contains("connesso a \"Default\""), "{out}");
 }

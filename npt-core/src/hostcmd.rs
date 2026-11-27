@@ -22,6 +22,7 @@ const HELP: &str = "Comandi disponibili:
 pub fn run_host_command(net: &mut Network, dev: DeviceId, line: &str) -> String {
     let toks: Vec<&str> = line.split_whitespace().collect();
     let Some(cmd) = toks.first() else { return String::new() };
+    net.converge();
     match cmd.to_ascii_lowercase().as_str() {
         "help" | "?" => HELP.into(),
         "ipconfig" => ipconfig(net, dev, toks.get(1).copied()),
@@ -35,28 +36,45 @@ pub fn run_host_command(net: &mut Network, dev: DeviceId, line: &str) -> String 
 
 fn ipconfig(net: &mut Network, dev: DeviceId, opt: Option<&str>) -> String {
     let opt = opt.map(|o| o.to_ascii_lowercase());
+    let nic = main_nic(net, dev);
     match opt.as_deref() {
         Some("/renew") => {
-            net.dhcp_request(dev, 0);
+            net.dhcp_request(dev, nic);
             net.run_until_idle(REALTIME_MAX_TICKS);
         }
         Some("/release") => {
-            net.dhcp_release(dev, 0);
+            net.dhcp_release(dev, nic);
             return "Indirizzo IP rilasciato.".into();
         }
         _ => {}
     }
     let d = &net.devices[&dev];
     let mut s = String::new();
-    for ifc in d.interfaces.iter().filter(|i| i.is_physical()) {
+    for (n, ifc) in d.interfaces.iter().enumerate().filter(|(_, i)| i.is_nic()) {
         let _ = writeln!(s, "\n{}:\n", ifc.name);
+        if ifc.is_wireless() {
+            let st = match d.state.assoc {
+                Some(ap) => format!("connesso a \"{}\" ({})", d.wifi.ssid, net.device_name(ap)),
+                None => format!("non connesso (SSID cercato: \"{}\")", d.wifi.ssid),
+            };
+            let _ = writeln!(s, "   Wi-Fi  . . . . . . . . . . . . . : {st}");
+        } else if !d.iface_up(n) {
+            s.push_str("   Stato supporto . . . . . . . . . : supporto disconnesso\n");
+        }
         if opt.as_deref() == Some("/all") {
             let _ = writeln!(s, "   Indirizzo fisico (MAC) . . . . . : {}", ifc.mac);
             let _ = writeln!(s, "   DHCP abilitato . . . . . . . . . : {}", if ifc.dhcp_client { "Sì" } else { "No" });
         }
+        let _ = writeln!(s, "   Indirizzo IPv6 link-local  . . . : {}", ifc.link_local6());
+        for c in &ifc.ipv6 {
+            let _ = writeln!(s, "   Indirizzo IPv6 . . . . . . . . . : {c}");
+        }
         let _ = writeln!(s, "   Indirizzo IPv4 . . . . . . . . . : {}", ifc.ip.map(|c| c.addr.to_string()).unwrap_or("0.0.0.0".into()));
         let _ = writeln!(s, "   Subnet mask  . . . . . . . . . . : {}", ifc.ip.map(|c| c.mask().to_string()).unwrap_or("0.0.0.0".into()));
         let _ = writeln!(s, "   Gateway predefinito  . . . . . . : {}", d.gateway.map(|g| g.to_string()).unwrap_or("0.0.0.0".into()));
+        if let Some(g6) = d.ipv6_gateway {
+            let _ = writeln!(s, "   Gateway predefinito IPv6 . . . . : {g6}");
+        }
         if opt.as_deref() == Some("/all") {
             let _ = writeln!(s, "   Server DNS . . . . . . . . . . . : {}", d.dns_server.map(|g| g.to_string()).unwrap_or("0.0.0.0".into()));
         }
@@ -195,4 +213,13 @@ fn nslookup(net: &mut Network, dev: DeviceId, name: Option<&str>) -> String {
         DnsStatus::Pending => s.push_str("*** Richiesta al server scaduta"),
     }
     s
+}
+
+/// Scheda di rete principale: la prima operativa (cavo collegato o Wi-Fi associato), altrimenti la prima.
+pub fn main_nic(net: &Network, dev: DeviceId) -> usize {
+    let d = &net.devices[&dev];
+    (0..d.interfaces.len())
+        .find(|i| d.interfaces[*i].is_nic() && d.iface_up(*i))
+        .or_else(|| d.interfaces.iter().position(|i| i.is_nic()))
+        .unwrap_or(0)
 }

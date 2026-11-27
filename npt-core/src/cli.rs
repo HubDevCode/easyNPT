@@ -4,14 +4,17 @@
 //! contestuale con `?`, `do` nelle modalità di configurazione e `no` per
 //! annullare i comandi.
 
-use crate::addr::{mask_to_prefix, Ipv4Cidr};
+use crate::acl::{numbered_kind, parse_rule, Acl};
+use crate::addr::{classful_network, is_link_local6, mask_to_prefix, Ipv4Cidr, Ipv6Cidr};
 use crate::device::{
     expand_iface_name, format_vlan_list, parse_vlan_list, short_iface_name, DeviceId, DhcpPool, IfaceKind, PortMode,
-    RouteKind, StaticRoute,
+    RipConfig, RouteKind, StaticRoute, StaticRoute6,
 };
+use crate::ipv6::parse_ipv6_cidr;
+use crate::nat::{NatPool, NatRule, NatSide, NatStatic, NatTarget};
 use crate::sim::{validate_host_ip, Endpoint, Network, PingStatus, REALTIME_MAX_TICKS};
 use std::fmt::Write as _;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CliMode {
@@ -21,6 +24,10 @@ pub enum CliMode {
     Iface(Vec<usize>),
     Vlan(Vec<u16>),
     DhcpPool(String),
+    /// `router rip`
+    Router,
+    /// `ip access-list standard|extended NOME`
+    Acl { name: String, extended: bool },
     Line,
     /// In attesa della password di `enable`.
     EnablePassword,
@@ -113,6 +120,9 @@ impl CliSession {
             },
             CliMode::Vlan(_) => format!("{name}(config-vlan)#"),
             CliMode::DhcpPool(_) => format!("{name}(dhcp-config)#"),
+            CliMode::Router => format!("{name}(config-router)#"),
+            CliMode::Acl { extended: false, .. } => format!("{name}(config-std-nacl)#"),
+            CliMode::Acl { extended: true, .. } => format!("{name}(config-ext-nacl)#"),
             CliMode::Line => format!("{name}(config-line)#"),
             CliMode::EnablePassword => "Password: ".into(),
         }
@@ -129,6 +139,8 @@ impl CliSession {
         if line.is_empty() {
             return String::new();
         }
+        // Prima di ogni comando la rete completa la convergenza (Wi-Fi, RIP).
+        net.converge();
         self.history.push(line.to_string());
         if let Some(prefix) = line.strip_suffix('?') {
             return self.help(net, dev, prefix.trim());
@@ -162,6 +174,8 @@ impl CliSession {
                     CliMode::Iface(ifs) => Some(self.iface_cmd(net, dev, ifs.clone(), t)),
                     CliMode::Vlan(v) => Some(self.vlan_cmd(net, dev, v.clone(), t)),
                     CliMode::DhcpPool(p) => Some(self.dhcp_cmd(net, dev, p.clone(), t)),
+                    CliMode::Router => Some(self.router_cmd(net, dev, t)),
+                    CliMode::Acl { name, extended } => Some(self.acl_cmd(net, dev, name, *extended, t)),
                     CliMode::Line => Some(self.line_cmd(t)),
                     _ => None,
                 };
@@ -218,14 +232,21 @@ impl CliSession {
             "copy" | "write" => Ok("Building configuration...\n[OK]".into()),
             "reload" => {
                 net.devices.get_mut(&dev).unwrap().state = Default::default();
+                net.invalidate_routing();
                 self.mode = CliMode::User;
                 Ok("Riavvio del dispositivo... tabelle dinamiche azzerate.".into())
             }
             "clear" => {
-                let what = pick(arg(t, 1)?, &["mac", "arp-cache", "ip"])?;
+                let what = pick(arg(t, 1)?, &["mac", "mac-address-table", "arp-cache", "ip", "access-list"])?;
                 let d = net.devices.get_mut(&dev).unwrap();
                 match what {
-                    "mac" => d.state.mac_table.clear(),
+                    "mac" | "mac-address-table" => d.state.mac_table.clear(),
+                    "access-list" => d.state.acl_hits.clear(),
+                    "ip" => match pick(arg(t, 2)?, &["nat", "route", "arp"])? {
+                        "nat" => d.state.nat_table.clear(),
+                        "route" => net.invalidate_routing(),
+                        _ => d.state.arp_table.clear(),
+                    },
                     _ => d.state.arp_table.clear(),
                 }
                 Ok(String::new())
@@ -251,6 +272,7 @@ impl CliSession {
                 _ => '.',
             });
         }
+
         let _ = write!(out, "\nSuccess rate is {} percent ({ok}/5)", ok * 20);
         if ok > 0 {
             out.push_str(", round-trip min/avg/max = 0/0/1 ms");
@@ -280,7 +302,21 @@ impl CliSession {
     fn show(&self, net: &Network, dev: DeviceId, t: &[&str]) -> Res {
         let what = pick(
             arg(t, 0)?,
-            &["running-config", "startup-config", "ip", "interfaces", "vlan", "mac", "mac-address-table", "arp", "version", "history", "cdp"],
+            &[
+                "running-config",
+                "startup-config",
+                "ip",
+                "ipv6",
+                "interfaces",
+                "vlan",
+                "mac",
+                "mac-address-table",
+                "arp",
+                "version",
+                "history",
+                "cdp",
+                "access-lists",
+            ],
         )?;
         let d = &net.devices[&dev];
         match what {
@@ -311,8 +347,21 @@ impl CliSession {
                 }
                 None => Ok((0..d.interfaces.len()).map(|i| show_interface(net, dev, i)).collect::<Vec<_>>().join("\n")),
             },
-            "ip" => match pick(arg(t, 1)?, &["interface", "route", "arp", "dhcp"])? {
+            "access-lists" => Ok(show_acls(net, dev)),
+            "ipv6" => match pick(arg(t, 1)?, &["interface", "route", "neighbors"])? {
+                "interface" => Ok(show_ipv6_int_brief(net, dev)),
+                "route" => Ok(show_ipv6_route(net, dev)),
+                _ => Ok(show_ipv6_neighbors(net, dev)),
+            },
+            "ip" => match pick(arg(t, 1)?, &["interface", "route", "arp", "dhcp", "protocols", "rip", "access-lists", "nat"])? {
                 "interface" => Ok(show_ip_int_brief(net, dev)),
+                "protocols" => Ok(show_ip_protocols(net, dev)),
+                "rip" => Ok(show_rip_database(net, dev)),
+                "access-lists" => Ok(show_acls(net, dev)),
+                "nat" => match pick(arg(t, 2)?, &["translations", "statistics"])? {
+                    "translations" => Ok(show_nat_translations(net, dev)),
+                    _ => Ok(show_nat_statistics(net, dev)),
+                },
                 "route" => {
                     if d.kind.is_l2() {
                         return Ok(format!("Default gateway is {}", d.gateway.map(|g| g.to_string()).unwrap_or("not set".into())));
@@ -337,6 +386,9 @@ impl CliSession {
         let _ = writeln!(s, "hostname {}\n!", d.name);
         if let Some(sec) = &d.enable_secret {
             let _ = writeln!(s, "enable secret 5 {}\n!", simple_hash(sec));
+        }
+        if d.ipv6_routing {
+            s.push_str("ipv6 unicast-routing\n!\n");
         }
         for (a, b) in &d.dhcp_excluded {
             let _ = writeln!(s, "ip dhcp excluded-address {a} {b}");
@@ -403,10 +455,73 @@ impl CliSession {
             if let Some(h) = ifc.helper {
                 let _ = writeln!(s, " ip helper-address {h}");
             }
+            if let Some(a) = &ifc.acl_in {
+                let _ = writeln!(s, " ip access-group {a} in");
+            }
+            if let Some(a) = &ifc.acl_out {
+                let _ = writeln!(s, " ip access-group {a} out");
+            }
+            match ifc.nat {
+                NatSide::Inside => s.push_str(" ip nat inside\n"),
+                NatSide::Outside => s.push_str(" ip nat outside\n"),
+                NatSide::None => {}
+            }
+            if let Some(ll) = ifc.ipv6_ll {
+                let _ = writeln!(s, " ipv6 address {} link-local", up6(ll));
+            }
+            if ifc.ipv6_autoconfig {
+                s.push_str(" ipv6 address autoconfig\n");
+            } else {
+                for c in &ifc.ipv6 {
+                    let _ = writeln!(s, " ipv6 address {}/{}", up6(c.addr), c.prefix);
+                }
+            }
+            if ifc.ipv6_enabled {
+                s.push_str(" ipv6 enable\n");
+            }
+            if ifc.is_serial() && !d.kind.is_l2() {
+                s.push_str(" clock rate 2000000\n");
+            }
             if !ifc.enabled {
                 s.push_str(" shutdown\n");
             }
             s.push_str("!\n");
+        }
+        if let Some(rip) = &d.rip {
+            s.push_str("router rip\n");
+            if let Some(v) = rip.version {
+                let _ = writeln!(s, " version {v}");
+            }
+            for p in &rip.passive {
+                let _ = writeln!(s, " passive-interface {p}");
+            }
+            for n in &rip.networks {
+                let _ = writeln!(s, " network {n}");
+            }
+            if rip.default_originate {
+                s.push_str(" default-information originate\n");
+            }
+            if rip.redistribute_static {
+                s.push_str(" redistribute static\n");
+            }
+            if !rip.auto_summary {
+                s.push_str(" no auto-summary\n");
+            }
+            s.push_str("!\n");
+        }
+        for p in &d.nat.pools {
+            let mask = Ipv4Cidr::new(p.start, p.prefix).mask();
+            let _ = writeln!(s, "ip nat pool {} {} {} netmask {mask}", p.name, p.start, p.end);
+        }
+        for r in &d.nat.rules {
+            let target = match &r.target {
+                NatTarget::Pool(p) => format!("pool {p}"),
+                NatTarget::Interface(i) => format!("interface {i}"),
+            };
+            let _ = writeln!(s, "ip nat inside source list {} {target}{}", r.acl, if r.overload { " overload" } else { "" });
+        }
+        for st in &d.nat.statics {
+            let _ = writeln!(s, "ip nat inside source static {} {}", st.local, st.global);
         }
         if d.kind.is_l2() {
             if let Some(g) = d.gateway {
@@ -417,6 +532,24 @@ impl CliSession {
             let _ = writeln!(s, "ip route {} {} {}", r.network.network(), r.network.mask(), r.next_hop);
         }
         if !d.static_routes.is_empty() {
+            s.push_str("!\n");
+        }
+        for r in &d.ipv6_routes {
+            let _ = writeln!(s, "ipv6 route {}", route6_text(r));
+        }
+        for (name, acl) in &d.acls {
+            if numbered_kind(name).is_some() {
+                for r in &acl.rules {
+                    let _ = writeln!(s, "access-list {name} {}", r.text(acl.extended));
+                }
+            } else {
+                let _ = writeln!(s, "ip access-list {} {name}", if acl.extended { "extended" } else { "standard" });
+                for r in &acl.rules {
+                    let _ = writeln!(s, " {}", r.text(acl.extended));
+                }
+            }
+        }
+        if !d.acls.is_empty() {
             s.push_str("!\n");
         }
         if let Some(b) = &d.banner {
@@ -436,7 +569,7 @@ impl CliSession {
             _ => (false, t),
         };
         let cmds = [
-            "hostname", "interface", "ip", "vlan", "enable", "banner", "service", "line", "username", "router", "access-list",
+            "hostname", "interface", "ip", "ipv6", "vlan", "enable", "banner", "service", "line", "username", "router", "access-list",
             "spanning-tree", "cdp",
         ];
         let is_l2 = net.devices[&dev].kind.is_l2();
@@ -530,7 +663,87 @@ impl CliSession {
             }
             // Comandi accettati ma non ancora simulati.
             "service" | "username" | "spanning-tree" | "cdp" => Ok(String::new()),
-            "router" | "access-list" => Ok("% Funzione non ancora disponibile in questa versione di NPT easy".into()),
+            "router" => {
+                if !net.devices[&dev].kind.is_router() {
+                    return Err(INVALID.into());
+                }
+                match pick(arg(t, 1)?, &["rip", "ospf", "eigrp", "bgp"])? {
+                    "rip" => {
+                        let d = net.devices.get_mut(&dev).unwrap();
+                        if neg {
+                            d.rip = None;
+                            return Ok(String::new());
+                        }
+                        if d.rip.is_none() {
+                            d.rip = Some(RipConfig::default());
+                        }
+                        self.mode = CliMode::Router;
+                        Ok(String::new())
+                    }
+                    p => Ok(format!("% Il protocollo {p} non è ancora disponibile in NPT easy: usa router rip")),
+                }
+            }
+            "access-list" => {
+                if !net.devices[&dev].kind.is_router() {
+                    return Err(INVALID.into());
+                }
+                let name = arg(t, 1)?.to_string();
+                let extended = numbered_kind(&name).ok_or("% Numero di ACL non valido (1-99 standard, 100-199 estese)")?;
+                let d = net.devices.get_mut(&dev).unwrap();
+                if neg {
+                    d.acls.remove(&name);
+                    d.state.acl_hits.retain(|(n, _), _| *n != name);
+                    return Ok(String::new());
+                }
+                let rule = parse_rule(extended, &t[2..])?;
+                d.acls.entry(name).or_insert_with(|| Acl { extended, rules: vec![] }).rules.push(rule);
+                Ok(String::new())
+            }
+            "ipv6" => {
+                let kind = net.devices[&dev].kind;
+                let d = net.devices.get_mut(&dev).unwrap();
+                match pick(arg(t, 1)?, &["unicast-routing", "route"])? {
+                    "unicast-routing" => {
+                        if !kind.is_router() {
+                            return Err(INVALID.into());
+                        }
+                        d.ipv6_routing = !neg;
+                        Ok(String::new())
+                    }
+                    _ => {
+                        if !kind.is_router() {
+                            return Err(INVALID.into());
+                        }
+                        let network: Ipv6Cidr = arg(t, 2)?.parse().map_err(|e| format!("% {e}"))?;
+                        let network = network.as_network();
+                        let mut iface = None;
+                        let mut next_hop = None;
+                        for tok in &t[3..] {
+                            if let Ok(ip) = tok.parse::<Ipv6Addr>() {
+                                next_hop = Some(ip);
+                            } else {
+                                let i = d.iface_by_name(tok).ok_or("% Invalid interface")?;
+                                iface = Some(d.interfaces[i].name.clone());
+                            }
+                        }
+                        if neg {
+                            d.ipv6_routes.retain(|r| r.network != network);
+                            return Ok(String::new());
+                        }
+                        if next_hop.is_none() && iface.is_none() {
+                            return Err(INCOMPLETE.into());
+                        }
+                        if next_hop.is_some_and(is_link_local6) && iface.is_none() {
+                            return Err("% Con un next hop link-local indica anche l'interfaccia (ipv6 route ::/0 g0/0 FE80::1)".into());
+                        }
+                        let r = StaticRoute6 { network, next_hop, iface };
+                        if !d.ipv6_routes.contains(&r) {
+                            d.ipv6_routes.push(r);
+                        }
+                        Ok(String::new())
+                    }
+                }
+            }
             _ => Err(INVALID.into()),
         }
     }
@@ -566,10 +779,47 @@ impl CliSession {
         let kind = net.devices[&dev].kind;
         let sub = pick(
             arg(t, 0)?,
-            &["route", "default-gateway", "dhcp", "routing", "domain-lookup", "domain-name", "name-server", "ssh", "http"],
+            &[
+                "route",
+                "default-gateway",
+                "dhcp",
+                "routing",
+                "domain-lookup",
+                "domain-name",
+                "name-server",
+                "ssh",
+                "http",
+                "nat",
+                "access-list",
+            ],
         )?;
+        if matches!(sub, "nat" | "access-list") && !kind.is_router() {
+            return Err(INVALID.into());
+        }
+        if sub == "nat" {
+            return self.ip_nat(net, dev, &t[1..], neg);
+        }
         let d = net.devices.get_mut(&dev).unwrap();
         match sub {
+            "access-list" => {
+                let extended = match pick(arg(t, 1)?, &["standard", "extended"])? {
+                    "standard" => false,
+                    _ => true,
+                };
+                let name = arg(t, 2)?.to_string();
+                if neg {
+                    d.acls.remove(&name);
+                    return Ok(String::new());
+                }
+                if let Some(existing) = d.acls.get(&name) {
+                    if existing.extended != extended {
+                        return Err(format!("% L'ACL {name} esiste già con un altro tipo"));
+                    }
+                }
+                d.acls.entry(name.clone()).or_insert_with(|| Acl { extended, rules: vec![] });
+                self.mode = CliMode::Acl { name, extended };
+                Ok(String::new())
+            }
             "route" => {
                 if !kind.is_router() {
                     return Err(INVALID.into());
@@ -652,10 +902,14 @@ impl CliSession {
         let kind = net.devices[&dev].kind;
         let cmd = pick(
             t[0],
-            &["shutdown", "ip", "description", "switchport", "encapsulation", "speed", "duplex", "spanning-tree", "cdp", "mdix"],
+            &[
+                "shutdown", "ip", "ipv6", "description", "switchport", "encapsulation", "speed", "duplex", "spanning-tree", "cdp", "mdix",
+                "clock", "bandwidth",
+            ],
         )?;
         let mut out = String::new();
         let mut dhcp_ifaces = Vec::new();
+        let mut auto6 = Vec::new();
         for &i in &ifs {
             let d = net.devices.get_mut(&dev).unwrap();
             let is_phys = d.interfaces[i].is_physical();
@@ -667,7 +921,26 @@ impl CliSession {
                     if kind.is_l2() && is_phys {
                         return Err(INVALID.into());
                     }
-                    match pick(arg(t, 1)?, &["address", "helper-address"])? {
+                    match pick(arg(t, 1)?, &["address", "helper-address", "access-group", "nat"])? {
+                        "access-group" => {
+                            if !kind.is_router() {
+                                return Err(INVALID.into());
+                            }
+                            let name = arg(t, 2)?.to_string();
+                            let dir = t.get(3).map(|x| pick(x, &["in", "out"])).transpose()?.unwrap_or("in");
+                            let slot = if dir == "in" { &mut d.interfaces[i].acl_in } else { &mut d.interfaces[i].acl_out };
+                            *slot = if neg { None } else { Some(name) };
+                        }
+                        "nat" => {
+                            if !kind.is_router() {
+                                return Err(INVALID.into());
+                            }
+                            d.interfaces[i].nat = match (neg, pick(arg(t, 2)?, &["inside", "outside"])?) {
+                                (true, _) => NatSide::None,
+                                (false, "inside") => NatSide::Inside,
+                                _ => NatSide::Outside,
+                            };
+                        }
                         "address" if neg => {
                             d.interfaces[i].ip = None;
                             d.interfaces[i].dhcp_client = false;
@@ -692,6 +965,68 @@ impl CliSession {
                         }
                         _ => d.interfaces[i].helper = if neg { None } else { Some(parse_ip(arg(t, 2)?)?) },
                     }
+                }
+                "ipv6" => {
+                    if kind.is_l2() && is_phys {
+                        return Err(INVALID.into());
+                    }
+                    let ifc = &mut d.interfaces[i];
+                    match pick(arg(t, 1)?, &["address", "enable", "nd", "rip", "ospf"])? {
+                        "enable" => ifc.ipv6_enabled = !neg,
+                        "address" if neg => {
+                            match t.get(2) {
+                                Some(x) => {
+                                    let c: Ipv6Cidr = x.parse().map_err(|e| format!("% {e}"))?;
+                                    ifc.ipv6.retain(|a| a.addr != c.addr);
+                                }
+                                None => {
+                                    ifc.ipv6.clear();
+                                    ifc.ipv6_ll = None;
+                                }
+                            }
+                            ifc.ipv6_autoconfig = false;
+                        }
+                        "address" => {
+                            let a = arg(t, 2)?;
+                            if pick(a, &["autoconfig"]).is_ok() && !a.contains(':') {
+                                auto6.push(i);
+                                continue;
+                            }
+                            let opt = t.get(3).map(|x| pick(x, &["eui-64", "link-local", "anycast"])).transpose()?;
+                            if opt == Some("link-local") {
+                                let ll: Ipv6Addr = a.parse().map_err(|_| format!("% Invalid IPv6 address: {a}"))?;
+                                if !is_link_local6(ll) {
+                                    return Err("% Un indirizzo link-local deve iniziare con FE80::".into());
+                                }
+                                ifc.ipv6_ll = Some(ll);
+                                continue;
+                            }
+                            let eui = if opt == Some("eui-64") { Some(ifc.mac) } else { None };
+                            let c = parse_ipv6_cidr(a, eui).map_err(|e| format!("% {e}"))?;
+                            if is_link_local6(c.addr) {
+                                return Err("% Per un link-local usa: ipv6 address FE80::1 link-local".into());
+                            }
+                            for (j, other) in d.interfaces.iter().enumerate() {
+                                if j != i && other.ipv6.iter().any(|o| o.as_network() == c.as_network()) {
+                                    return Err(format!("% {} overlaps with {}", c.as_network(), other.name));
+                                }
+                            }
+                            let ifc = &mut d.interfaces[i];
+                            if !ifc.ipv6.contains(&c) {
+                                ifc.ipv6.push(c);
+                            }
+                            ifc.ipv6_autoconfig = false;
+                        }
+                        _ => {}
+                    }
+                }
+                "clock" => {
+                    if !d.interfaces[i].is_serial() {
+                        return Err("% Il clock rate si imposta solo sulle interfacce seriali".into());
+                    }
+                }
+                "encapsulation" if d.interfaces[i].is_serial() => {
+                    pick(arg(t, 1)?, &["hdlc", "ppp"])?;
                 }
                 "encapsulation" => {
                     if !is_sub {
@@ -767,6 +1102,12 @@ impl CliSession {
                 _ => {} // speed, duplex, ...: accettati
             }
         }
+        for i in auto6 {
+            net.ipv6_autoconfig(dev, i);
+            net.run_until_idle(REALTIME_MAX_TICKS);
+            let got: Vec<String> = net.devices[&dev].interfaces[i].ipv6.iter().map(|c| up6(c.addr)).collect();
+            out = if got.is_empty() { "% Nessun Router Advertisement ricevuto".into() } else { format!("%IPV6: indirizzo automatico {}", got.join(", ")) };
+        }
         for i in dhcp_ifaces {
             net.dhcp_request(dev, i);
             net.run_until_idle(REALTIME_MAX_TICKS);
@@ -777,6 +1118,144 @@ impl CliSession {
             };
         }
         Ok(out)
+    }
+
+    fn router_cmd(&mut self, net: &mut Network, dev: DeviceId, t: &[&str]) -> Res {
+        let (neg, t) = match pick(t[0], &["no"]) {
+            Ok(_) if t[0].len() >= 2 && t.len() > 1 => (true, &t[1..]),
+            _ => (false, t),
+        };
+        let cmd = pick(
+            t[0],
+            &["version", "network", "passive-interface", "auto-summary", "redistribute", "default-information", "distance", "timers", "maximum-paths"],
+        )?;
+        let d = net.devices.get_mut(&dev).unwrap();
+        let ifnames: Vec<String> = d.interfaces.iter().map(|i| i.name.clone()).collect();
+        let full_name = |x: &str| {
+            let full = expand_iface_name(x).unwrap_or(x.to_string()).to_ascii_lowercase();
+            ifnames.iter().find(|n| n.to_ascii_lowercase() == full).cloned()
+        };
+        let rip = d.rip.get_or_insert_with(RipConfig::default);
+        match cmd {
+            "version" => {
+                rip.version = if neg {
+                    None
+                } else {
+                    match arg(t, 1)? {
+                        "1" => Some(1),
+                        "2" => Some(2),
+                        _ => return Err(INVALID.into()),
+                    }
+                }
+            }
+            "network" => {
+                let ip = parse_ip(arg(t, 1)?)?;
+                let net_addr = classful_network(ip).addr;
+                if neg {
+                    rip.networks.retain(|n| *n != net_addr);
+                } else if !rip.networks.contains(&net_addr) {
+                    rip.networks.push(net_addr);
+                }
+            }
+            "passive-interface" => {
+                let name = full_name(&t[1..].join("")).ok_or("% Invalid interface")?;
+                rip.passive.retain(|p| *p != name);
+                if !neg {
+                    rip.passive.push(name);
+                }
+            }
+            "auto-summary" => rip.auto_summary = !neg,
+            "redistribute" => {
+                pick(arg(t, 1)?, &["static", "connected"])?;
+                rip.redistribute_static = !neg;
+            }
+            "default-information" => {
+                pick(arg(t, 1)?, &["originate"])?;
+                rip.default_originate = !neg;
+            }
+            _ => {}
+        }
+        Ok(String::new())
+    }
+
+    fn acl_cmd(&mut self, net: &mut Network, dev: DeviceId, name: &str, extended: bool, t: &[&str]) -> Res {
+        let d = net.devices.get_mut(&dev).unwrap();
+        let acl = d.acls.entry(name.to_string()).or_insert_with(|| Acl { extended, rules: vec![] });
+        // "no 20" elimina la regola con quel numero di sequenza.
+        if t[0].eq_ignore_ascii_case("no") {
+            let seq: usize = arg(t, 1)?.parse().map_err(|_| "% Indica il numero di sequenza (es. no 20)")?;
+            let idx = (seq / 10).checked_sub(1).filter(|i| *i < acl.rules.len()).ok_or("% Regola inesistente")?;
+            acl.rules.remove(idx);
+            return Ok(String::new());
+        }
+        // Numero di sequenza iniziale facoltativo: "10 permit ...".
+        let t = if t[0].parse::<u32>().is_ok() { &t[1..] } else { t };
+        if t.is_empty() {
+            return Err(INCOMPLETE.into());
+        }
+        let rule = parse_rule(extended, t)?;
+        acl.rules.push(rule);
+        Ok(String::new())
+    }
+
+    /// `ip nat pool ...`, `ip nat inside source ...`
+    fn ip_nat(&mut self, net: &mut Network, dev: DeviceId, t: &[&str], neg: bool) -> Res {
+        let d = net.devices.get_mut(&dev).unwrap();
+        match pick(arg(t, 0)?, &["pool", "inside", "outside"])? {
+            "pool" => {
+                let name = arg(t, 1)?.to_string();
+                if neg {
+                    d.nat.pools.retain(|p| p.name != name);
+                    return Ok(String::new());
+                }
+                let start = parse_ip(arg(t, 2)?)?;
+                let end = parse_ip(arg(t, 3)?)?;
+                let prefix = match pick(arg(t, 4)?, &["netmask", "prefix-length"])? {
+                    "netmask" => parse_mask(arg(t, 5)?)?,
+                    _ => arg(t, 5)?.parse::<u8>().ok().filter(|p| *p <= 32).ok_or(INVALID)?,
+                };
+                if u32::from(start) > u32::from(end) {
+                    return Err("% L'indirizzo iniziale del pool è maggiore di quello finale".into());
+                }
+                d.nat.pools.retain(|p| p.name != name);
+                d.nat.pools.push(NatPool { name, start, end, prefix });
+                Ok(String::new())
+            }
+            "outside" => Ok("% NAT 'outside source' non è ancora disponibile: usa 'ip nat inside source'".into()),
+            _ => {
+                pick(arg(t, 1)?, &["source"])?;
+                match pick(arg(t, 2)?, &["static", "list"])? {
+                    "static" => {
+                        let local = parse_ip(arg(t, 3)?)?;
+                        let global = parse_ip(arg(t, 4)?)?;
+                        d.nat.statics.retain(|s| s.local != local && s.global != global);
+                        if !neg {
+                            d.nat.statics.push(NatStatic { local, global });
+                        }
+                        Ok(String::new())
+                    }
+                    _ => {
+                        let acl = arg(t, 3)?.to_string();
+                        if neg {
+                            d.nat.rules.retain(|r| r.acl != acl);
+                            d.state.nat_table.clear();
+                            return Ok(String::new());
+                        }
+                        let target = match pick(arg(t, 4)?, &["pool", "interface"])? {
+                            "pool" => NatTarget::Pool(arg(t, 5)?.to_string()),
+                            _ => {
+                                let i = d.iface_by_name(arg(t, 5)?).ok_or("% Invalid interface")?;
+                                NatTarget::Interface(d.interfaces[i].name.clone())
+                            }
+                        };
+                        let overload = t.get(6).is_some_and(|x| pick(x, &["overload"]).is_ok());
+                        d.nat.rules.retain(|r| r.acl != acl);
+                        d.nat.rules.push(NatRule { acl, target, overload });
+                        Ok(String::new())
+                    }
+                }
+            }
+        }
     }
 
     fn vlan_cmd(&mut self, net: &mut Network, dev: DeviceId, vlans: Vec<u16>, t: &[&str]) -> Res {
@@ -851,7 +1330,12 @@ impl CliSession {
                 ];
                 if is_l2 {
                     v.push(("vlan", "Crea una VLAN e entra nella sua configurazione"));
+                } else {
+                    v.push(("access-list", "ACL numerata: access-list 10 permit 192.168.1.0 0.0.0.255"));
+                    v.push(("ipv6", "ipv6 unicast-routing | ipv6 route <prefisso> <next-hop>"));
+                    v.push(("router", "Routing dinamico: router rip"));
                 }
+                v.sort();
                 v
             }
             CliMode::Iface(_) => {
@@ -862,13 +1346,41 @@ impl CliSession {
                     ("no", "Annulla un comando"),
                     ("shutdown", "Spegne l'interfaccia (no shutdown la accende)"),
                 ];
+                v.push(("ipv6", "ipv6 address <ip>/<len> [eui-64|link-local] | autoconfig | ipv6 enable"));
                 if is_l2 {
                     v.push(("switchport", "mode access|trunk, access vlan N, trunk native|allowed vlan"));
                 } else {
+                    v.push(("clock", "clock rate <bps> (interfacce seriali)"));
                     v.push(("encapsulation", "encapsulation dot1Q <vlan> (sottointerfacce)"));
+                    v[2].1 = "ip address | helper-address | access-group <acl> in|out | nat inside|outside";
                 }
+                v.sort();
                 v
             }
+            CliMode::Router => vec![
+                ("auto-summary", "Riassume le reti ai confini classful (no auto-summary per disattivare)"),
+                ("default-information", "default-information originate: annuncia la rotta di default"),
+                ("exit", "Torna alla configurazione globale"),
+                ("network", "Attiva RIP sulle interfacce della rete classful (network 10.0.0.0)"),
+                ("no", "Annulla un comando"),
+                ("passive-interface", "Non invia aggiornamenti su un'interfaccia"),
+                ("redistribute", "redistribute static: annuncia le rotte statiche"),
+                ("version", "Versione di RIP (1 o 2)"),
+            ],
+            CliMode::Acl { extended: false, .. } => vec![
+                ("deny", "deny <origine> — origine: any | host A | A wildcard"),
+                ("exit", "Torna alla configurazione globale"),
+                ("no", "no <seq>: elimina una regola"),
+                ("permit", "permit <origine>"),
+                ("remark", "Commento"),
+            ],
+            CliMode::Acl { extended: true, .. } => vec![
+                ("deny", "deny <ip|icmp|udp|tcp> <origine> [eq porta] <destinazione> [eq porta] [echo|echo-reply]"),
+                ("exit", "Torna alla configurazione globale"),
+                ("no", "no <seq>: elimina una regola"),
+                ("permit", "permit <protocollo> <origine> <destinazione> ..."),
+                ("remark", "Commento"),
+            ],
             CliMode::Vlan(_) => vec![("name", "Nome della VLAN"), ("exit", "Torna alla configurazione globale")],
             CliMode::DhcpPool(_) => vec![
                 ("default-router", "Gateway assegnato ai client"),
@@ -881,7 +1393,7 @@ impl CliSession {
         };
         if prefix.contains(' ') {
             if prefix.to_ascii_lowercase().starts_with("sh") {
-                return "  arp  cdp  interfaces  ip  mac-address-table  running-config  version  vlan  history\n  ip: interface brief | route | arp | dhcp binding | dhcp pool".into();
+                return "  access-lists  arp  cdp  interfaces  ip  ipv6  mac-address-table  running-config  version  vlan  history\n  ip: interface brief | route | protocols | rip database | arp | dhcp binding | dhcp pool | nat translations | access-lists\n  ipv6: interface brief | route | neighbors".into();
             }
             return "  <argomento>  vedi l'help del comando".into();
         }
@@ -941,7 +1453,7 @@ fn show_ip_int_brief(net: &Network, dev: DeviceId) -> String {
 fn show_ip_route(net: &Network, dev: DeviceId) -> String {
     let d = &net.devices[&dev];
     let table = d.routing_table();
-    let mut s = String::from("Codes: C - connected, L - local, S - static, * - candidate default\n\n");
+    let mut s = String::from("Codes: C - connected, L - local, S - static, R - RIP, * - candidate default\n\n");
     match table.iter().find(|r| r.network.prefix == 0) {
         Some(r) => {
             let _ = writeln!(s, "Gateway of last resort is {} to network 0.0.0.0\n", r.next_hop.unwrap());
@@ -957,6 +1469,14 @@ fn show_ip_route(net: &Network, dev: DeviceId) -> String {
                 if let Some(ip) = d.interfaces[r.iface].ip {
                     rows.push((u32::from(ip.addr), 32, format!("L    {}/32 is directly connected, {ifn}", ip.addr)));
                 }
+            }
+            RouteKind::Rip => {
+                let code = if r.network.prefix == 0 { "R*" } else { "R " };
+                rows.push((
+                    u32::from(r.network.addr),
+                    r.network.prefix,
+                    format!("{code}   {} [120/{}] via {}, 00:00:05, {ifn}", r.network, r.metric, r.next_hop.unwrap()),
+                ));
             }
             RouteKind::Static | RouteKind::Default => {
                 let code = if r.network.prefix == 0 { "S*" } else { "S " };
@@ -1114,6 +1634,184 @@ fn show_neighbors(net: &Network, dev: DeviceId) -> String {
                 let _ = writeln!(s, "{:<17}{:<17}{:<12}{}", p.name, short_iface_name(&ifc.name), p.kind.model(), short_iface_name(&p.interfaces[pi].name));
             }
         }
+    }
+    s
+}
+
+/// IPv6 in maiuscolo, come lo mostra IOS.
+fn up6(ip: Ipv6Addr) -> String {
+    ip.to_string().to_uppercase()
+}
+
+fn route6_text(r: &StaticRoute6) -> String {
+    let mut s = format!("{}/{}", up6(r.network.addr), r.network.prefix);
+    if let Some(i) = &r.iface {
+        s += &format!(" {i}");
+    }
+    if let Some(n) = r.next_hop {
+        s += &format!(" {}", up6(n));
+    }
+    s
+}
+
+fn show_ip_protocols(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let Some(rip) = &d.rip else { return String::new() };
+    let mut s = String::from("Routing Protocol is \"rip\"\n");
+    s.push_str("  Sending updates every 30 seconds (in NPT easy: a ogni cambiamento della rete)\n");
+    s.push_str("  Outgoing update filter list for all interfaces is not set\n  Incoming update filter list for all interfaces is not set\n");
+    let _ = writeln!(s, "  Redistributing: rip{}", if rip.redistribute_static { ", static" } else { "" });
+    let (send, recv) = match rip.version {
+        None => ("1".to_string(), "1 2".to_string()),
+        Some(v) => (v.to_string(), v.to_string()),
+    };
+    let _ = writeln!(s, "  Default version control: send version {send}, receive version {recv}");
+    let _ = writeln!(s, "    {:<22}{:<6}{}", "Interface", "Send", "Recv");
+    for i in net.rip_interfaces(dev) {
+        let name = &d.interfaces[i].name;
+        if !rip.passive.contains(name) {
+            let _ = writeln!(s, "    {:<22}{:<6}{}", name, send, recv);
+        }
+    }
+    let _ = writeln!(s, "  Automatic network summarization is {}in effect", if rip.auto_summary { "" } else { "not " });
+    s.push_str("  Maximum path: 4\n  Routing for Networks:\n");
+    for n in &rip.networks {
+        let _ = writeln!(s, "\t{n}");
+    }
+    if !rip.passive.is_empty() {
+        s.push_str("  Passive Interface(s):\n");
+        for p in &rip.passive {
+            let _ = writeln!(s, "\t{p}");
+        }
+    }
+    s.push_str("  Routing Information Sources:\n\tGateway         Distance      Last Update\n");
+    let mut gws: Vec<Ipv4Addr> = d.state.rip_routes.iter().map(|r| r.next_hop).collect();
+    gws.sort();
+    gws.dedup();
+    for g in gws {
+        let _ = writeln!(s, "\t{:<16}{:<14}00:00:05", g.to_string(), 120);
+    }
+    s.push_str("  Distance: (default is 120)");
+    s
+}
+
+fn show_rip_database(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = String::new();
+    for i in net.rip_interfaces(dev) {
+        let c = d.interfaces[i].ip.unwrap().as_network();
+        let _ = writeln!(s, "{c}    directly connected, {}", d.interfaces[i].name);
+    }
+    for r in &d.state.rip_routes {
+        let _ = writeln!(s, "{}\n    [{}] via {}, 00:00:05, {}", r.network, r.metric, r.next_hop, d.interfaces[r.iface].name);
+    }
+    s
+}
+
+fn show_acls(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = String::new();
+    for (name, acl) in &d.acls {
+        let kind = if acl.extended { "Extended" } else { "Standard" };
+        let _ = writeln!(s, "{kind} IP access list {name}");
+        for (i, r) in acl.rules.iter().enumerate() {
+            let hits = d.state.acl_hits.get(&(name.clone(), i)).copied().unwrap_or(0);
+            let m = if hits > 0 { format!(" ({hits} match(es))") } else { String::new() };
+            let _ = writeln!(s, "    {} {}{m}", (i + 1) * 10, r.text(acl.extended));
+        }
+    }
+    s
+}
+
+fn show_nat_translations(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = format!("{:<5}{:<22}{:<22}{:<22}{}\n", "Pro", "Inside global", "Inside local", "Outside local", "Outside global");
+    for e in &d.state.nat_table {
+        let pro = if e.proto == 1 { "icmp" } else { "udp" };
+        let g = format!("{}:{}", e.global, e.global_port);
+        let l = format!("{}:{}", e.local, e.local_port);
+        let o = format!("{}:{}", e.outside, e.local_port);
+        let _ = writeln!(s, "{:<5}{:<22}{:<22}{:<22}{}", pro, g, l, o, o);
+    }
+    for st in &d.nat.statics {
+        let _ = writeln!(s, "{:<5}{:<22}{:<22}{:<22}{}", "---", st.global.to_string(), st.local.to_string(), "---", "---");
+    }
+    s
+}
+
+fn show_nat_statistics(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let side = |want: NatSide| -> String {
+        d.interfaces.iter().filter(|i| i.nat == want).map(|i| i.name.clone()).collect::<Vec<_>>().join(", ")
+    };
+    format!(
+        "Total translations: {} ({} static, {} dynamic)\nOutside interfaces: {}\nInside interfaces: {}\nDynamic mappings: {}",
+        d.state.nat_table.len() + d.nat.statics.len(),
+        d.nat.statics.len(),
+        d.state.nat_table.len(),
+        side(NatSide::Outside),
+        side(NatSide::Inside),
+        d.nat.rules.len()
+    )
+}
+
+fn show_ipv6_int_brief(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = String::new();
+    for (i, ifc) in d.interfaces.iter().enumerate() {
+        let (st, proto) = net.port_status(Endpoint { device: dev, iface: i });
+        let _ = writeln!(s, "{:<27}[{st}/{proto}]", ifc.name);
+        if d.ipv6_active(i) {
+            let _ = writeln!(s, "    {}", up6(ifc.link_local6()));
+            for c in &ifc.ipv6 {
+                let _ = writeln!(s, "    {}", up6(c.addr));
+            }
+        } else {
+            s.push_str("    unassigned\n");
+        }
+    }
+    s
+}
+
+fn show_ipv6_route(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let table = d.routing_table6();
+    let mut rows = Vec::new();
+    for r in &table {
+        let ifn = &d.interfaces[r.iface].name;
+        let net6 = format!("{}/{}", up6(r.network.addr), r.network.prefix);
+        match r.kind {
+            RouteKind::Connected => {
+                rows.push(format!("C   {net6} [0/0]\n     via {ifn}, directly connected"));
+                for c in d.interfaces[r.iface].ipv6.iter().filter(|c| c.as_network() == r.network) {
+                    rows.push(format!("L   {}/128 [0/0]\n     via {ifn}, receive", up6(c.addr)));
+                }
+            }
+            _ => {
+                let via = r.next_hop.map(up6).unwrap_or_else(|| ifn.clone());
+                rows.push(format!("S   {net6} [1/0]\n     via {via}, {ifn}"));
+            }
+        }
+    }
+    format!(
+        "IPv6 Routing Table - default - {} entries\nCodes: C - Connected, L - Local, S - Static\n\n{}",
+        rows.len(),
+        rows.join("\n")
+    )
+}
+
+fn show_ipv6_neighbors(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = format!("{:<42}{:<4}{:<16}{:<6}{}\n", "IPv6 Address", "Age", "Link-layer Addr", "State", "Interface");
+    for (ip, mac) in &d.state.nd_table {
+        let ifn = d
+            .interfaces
+            .iter()
+            .find(|i| i.ipv6.iter().any(|c| c.contains(*ip)))
+            .or_else(|| d.interfaces.iter().enumerate().find(|(n, _)| d.iface_up(*n) && d.ipv6_active(*n)).map(|(_, i)| i))
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
+        let _ = writeln!(s, "{:<42}{:<4}{:<16}{:<6}{}", up6(*ip), "0", mac.to_string(), "REACH", ifn);
     }
     s
 }

@@ -1,10 +1,12 @@
 //! Dispositivi di rete, interfacce e configurazione.
 
-use crate::addr::{Ipv4Cidr, Mac};
-use crate::packet::Ipv4Packet;
+use crate::acl::Acl;
+use crate::addr::{classful_network, Ipv4Cidr, Ipv6Cidr, Mac};
+use crate::nat::{NatConfig, NatEntry, NatSide};
+use crate::packet::{Ipv4Packet, Ipv6Packet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub type DeviceId = u32;
 pub type LinkId = u32;
@@ -17,16 +19,20 @@ pub enum DeviceKind {
     Hub,
     Switch,
     Router,
+    AccessPoint,
+    Smartphone,
 }
 
 impl DeviceKind {
-    pub const ALL: [DeviceKind; 6] = [
+    pub const ALL: [DeviceKind; 8] = [
         DeviceKind::Router,
         DeviceKind::Switch,
         DeviceKind::Hub,
+        DeviceKind::AccessPoint,
         DeviceKind::Pc,
         DeviceKind::Laptop,
         DeviceKind::Server,
+        DeviceKind::Smartphone,
     ];
 
     pub fn label(&self) -> &'static str {
@@ -37,6 +43,8 @@ impl DeviceKind {
             DeviceKind::Hub => "Hub",
             DeviceKind::Switch => "Switch",
             DeviceKind::Router => "Router",
+            DeviceKind::AccessPoint => "Access Point",
+            DeviceKind::Smartphone => "Smartphone",
         }
     }
 
@@ -48,22 +56,32 @@ impl DeviceKind {
             DeviceKind::Server => "NPT-Server",
             DeviceKind::Hub => "NPT-Hub8",
             DeviceKind::Switch => "NPT-SW24",
-            DeviceKind::Router => "NPT-R3G",
+            DeviceKind::Router => "NPT-R3G2S",
+            DeviceKind::AccessPoint => "NPT-AP",
+            DeviceKind::Smartphone => "NPT-Phone",
         }
     }
 
     pub fn name_prefix(&self) -> &'static str {
-        self.label()
+        match self {
+            DeviceKind::AccessPoint => "AccessPoint",
+            k => k.label(),
+        }
+    }
+
+    /// Ha una scheda di rete wireless (si associa a un access point).
+    pub fn is_wifi_client(&self) -> bool {
+        matches!(self, DeviceKind::Laptop | DeviceKind::Smartphone)
     }
 
     /// Il dispositivo è un terminale (ha un default gateway, non inoltra IP).
     pub fn is_host(&self) -> bool {
-        matches!(self, DeviceKind::Pc | DeviceKind::Laptop | DeviceKind::Server)
+        matches!(self, DeviceKind::Pc | DeviceKind::Laptop | DeviceKind::Server | DeviceKind::Smartphone)
     }
 
     /// Il dispositivo inoltra frame a livello 1/2.
     pub fn is_l2(&self) -> bool {
-        matches!(self, DeviceKind::Hub | DeviceKind::Switch)
+        matches!(self, DeviceKind::Hub | DeviceKind::Switch | DeviceKind::AccessPoint)
     }
 
     pub fn is_router(&self) -> bool {
@@ -77,12 +95,14 @@ impl DeviceKind {
 
     /// Può avere un indirizzo IP (anche solo di gestione).
     pub fn has_ip(&self) -> bool {
-        !matches!(self, DeviceKind::Hub)
+        !matches!(self, DeviceKind::Hub | DeviceKind::AccessPoint)
     }
 
     pub fn default_ports(&self) -> Vec<String> {
         match self {
-            DeviceKind::Pc | DeviceKind::Laptop | DeviceKind::Server => vec!["FastEthernet0".into()],
+            DeviceKind::Pc | DeviceKind::Server => vec!["FastEthernet0".into()],
+            DeviceKind::Laptop | DeviceKind::AccessPoint => vec!["FastEthernet0".into(), "Wireless0".into()],
+            DeviceKind::Smartphone => vec!["Wireless0".into()],
             DeviceKind::Hub => (0..8).map(|i| format!("Port{i}")).collect(),
             DeviceKind::Switch => {
                 let mut v: Vec<String> = (1..=24).map(|i| format!("FastEthernet0/{i}")).collect();
@@ -90,14 +110,27 @@ impl DeviceKind {
                 v.push("GigabitEthernet0/2".into());
                 v
             }
-            DeviceKind::Router => (0..3).map(|i| format!("GigabitEthernet0/{i}")).collect(),
+            DeviceKind::Router => {
+                let mut v: Vec<String> = (0..3).map(|i| format!("GigabitEthernet0/{i}")).collect();
+                // Porte seriali WAN per le dorsali tra router.
+                v.push("Serial0/0/0".into());
+                v.push("Serial0/0/1".into());
+                v
+            }
         }
     }
 }
 
 /// Abbrevia un nome di interfaccia: `FastEthernet0/1` → `Fa0/1`.
 pub fn short_iface_name(name: &str) -> String {
-    for (long, short) in [("GigabitEthernet", "Gi"), ("FastEthernet", "Fa"), ("Ethernet", "Eth"), ("Port", "P")] {
+    for (long, short) in [
+        ("GigabitEthernet", "Gi"),
+        ("FastEthernet", "Fa"),
+        ("Ethernet", "Eth"),
+        ("Serial", "Se"),
+        ("Wireless", "Wl"),
+        ("Port", "P"),
+    ] {
         if let Some(rest) = name.strip_prefix(long) {
             return format!("{short}{rest}");
         }
@@ -115,7 +148,7 @@ pub fn expand_iface_name(input: &str) -> Option<String> {
     if ty.is_empty() {
         return None;
     }
-    let full = ["GigabitEthernet", "FastEthernet", "Ethernet", "Vlan", "Port"]
+    let full = ["GigabitEthernet", "FastEthernet", "Ethernet", "Serial", "Vlan", "Wireless", "Port"]
         .into_iter()
         .find(|t| t.to_ascii_lowercase().starts_with(&ty))?;
     Some(format!("{full}{rest}"))
@@ -220,6 +253,8 @@ pub enum IfaceKind {
     Sub { parent: usize, vlan: u16 },
     /// Interfaccia virtuale di switch (SVI), es. `Vlan1`.
     Svi { vlan: u16 },
+    /// Scheda o radio Wi-Fi: nessun cavo, si associa a un access point.
+    Wireless,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -243,11 +278,82 @@ pub struct Interface {
     /// `ip helper-address`: inoltra le richieste DHCP a questo server.
     #[serde(default)]
     pub helper: Option<Ipv4Addr>,
+    /// Indirizzi IPv6 globali (statici o ottenuti con SLAAC).
+    #[serde(default)]
+    pub ipv6: Vec<Ipv6Cidr>,
+    /// `ipv6 enable`: solo indirizzo link-local.
+    #[serde(default)]
+    pub ipv6_enabled: bool,
+    /// `ipv6 address autoconfig` / configurazione automatica (SLAAC).
+    #[serde(default)]
+    pub ipv6_autoconfig: bool,
+    /// Link-local impostato a mano (`ipv6 address fe80::1 link-local`).
+    #[serde(default)]
+    pub ipv6_ll: Option<Ipv6Addr>,
+    /// `ip access-group NOME in`
+    #[serde(default)]
+    pub acl_in: Option<String>,
+    /// `ip access-group NOME out`
+    #[serde(default)]
+    pub acl_out: Option<String>,
+    /// `ip nat inside` / `ip nat outside`
+    #[serde(default)]
+    pub nat: NatSide,
 }
 
 impl Interface {
+    pub fn new(name: String, mac: Mac, kind: IfaceKind, enabled: bool) -> Self {
+        Self {
+            name,
+            mac,
+            ip: None,
+            enabled,
+            link: None,
+            kind,
+            switchport: SwitchPort::default(),
+            description: String::new(),
+            dhcp_client: false,
+            helper: None,
+            ipv6: Vec::new(),
+            ipv6_enabled: false,
+            ipv6_autoconfig: false,
+            ipv6_ll: None,
+            acl_in: None,
+            acl_out: None,
+            nat: NatSide::None,
+        }
+    }
+
+    /// Porta che può ricevere un cavo.
+    pub fn is_cable_port(&self) -> bool {
+        self.kind == IfaceKind::Physical
+    }
+
+    pub fn is_wireless(&self) -> bool {
+        self.kind == IfaceKind::Wireless
+    }
+
+    /// Porta "di rete" di un terminale (cablata o wireless).
+    pub fn is_nic(&self) -> bool {
+        matches!(self.kind, IfaceKind::Physical | IfaceKind::Wireless)
+    }
+
+    /// Indirizzo link-local IPv6 dell'interfaccia.
+    pub fn link_local6(&self) -> Ipv6Addr {
+        self.ipv6_ll.unwrap_or_else(|| self.mac.link_local())
+    }
     pub fn is_physical(&self) -> bool {
         self.kind == IfaceKind::Physical
+    }
+
+    /// Porta seriale WAN (collegamento punto-punto, senza ARP).
+    pub fn is_serial(&self) -> bool {
+        self.name.starts_with("Serial")
+    }
+
+    /// Porta Gigabit (accetta anche la fibra ottica).
+    pub fn is_gigabit(&self) -> bool {
+        self.name.starts_with("GigabitEthernet")
     }
 }
 
@@ -256,6 +362,91 @@ pub struct StaticRoute {
     pub network: Ipv4Cidr,
     pub next_hop: Ipv4Addr,
 }
+
+/// Rotta statica IPv6: `ipv6 route PREFISSO [interfaccia] [next-hop]`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct StaticRoute6 {
+    pub network: Ipv6Cidr,
+    pub next_hop: Option<Ipv6Addr>,
+    pub iface: Option<String>,
+}
+
+/// Configurazione `router rip`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RipConfig {
+    /// `None`: predefinita (invia v1, accetta v1 e v2).
+    pub version: Option<u8>,
+    /// Reti classful annunciate (`network 10.0.0.0`).
+    pub networks: Vec<Ipv4Addr>,
+    pub passive: Vec<String>,
+    pub auto_summary: bool,
+    #[serde(default)]
+    pub redistribute_static: bool,
+    #[serde(default)]
+    pub default_originate: bool,
+}
+
+impl Default for RipConfig {
+    fn default() -> Self {
+        Self { version: None, networks: Vec::new(), passive: Vec::new(), auto_summary: true, redistribute_static: false, default_originate: false }
+    }
+}
+
+impl RipConfig {
+    pub fn send_version(&self) -> u8 {
+        self.version.unwrap_or(1)
+    }
+
+    pub fn accepts(&self, v: u8) -> bool {
+        self.version.is_none_or(|x| x == v)
+    }
+
+    /// L'indirizzo dell'interfaccia rientra in uno dei `network`?
+    pub fn covers(&self, ip: Ipv4Addr) -> bool {
+        self.networks.iter().any(|n| classful_network(*n).contains(ip))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum WifiSecurity {
+    #[default]
+    Open,
+    Wpa2Psk,
+}
+
+impl WifiSecurity {
+    pub fn label(&self) -> &'static str {
+        match self {
+            WifiSecurity::Open => "Aperta",
+            WifiSecurity::Wpa2Psk => "WPA2-PSK",
+        }
+    }
+}
+
+/// Parametri Wi-Fi: per un access point la rete offerta, per un client quella a cui collegarsi.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct WifiConfig {
+    pub ssid: String,
+    pub security: WifiSecurity,
+    pub key: String,
+    pub channel: u8,
+}
+
+impl Default for WifiConfig {
+    fn default() -> Self {
+        Self { ssid: "Default".into(), security: WifiSecurity::Open, key: String::new(), channel: 6 }
+    }
+}
+
+impl WifiConfig {
+    /// Il client con questa configurazione può associarsi all'AP `ap`?
+    pub fn matches(&self, ap: &WifiConfig) -> bool {
+        self.ssid == ap.ssid && self.security == ap.security && (ap.security == WifiSecurity::Open || self.key == ap.key)
+    }
+}
+
+/// Portata del segnale Wi-Fi sull'area di lavoro (in unità della griglia).
+pub const WIFI_RANGE: f32 = 320.0;
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct DhcpPool {
@@ -305,6 +496,35 @@ pub enum RouteKind {
     Local,
     Static,
     Default,
+    Rip,
+}
+
+impl RouteKind {
+    /// Distanza amministrativa.
+    pub fn distance(&self) -> u8 {
+        match self {
+            RouteKind::Connected | RouteKind::Local => 0,
+            RouteKind::Static | RouteKind::Default => 1,
+            RouteKind::Rip => 120,
+        }
+    }
+}
+
+/// Rotta imparata con RIP.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RipRoute {
+    pub network: Ipv4Cidr,
+    pub next_hop: Ipv4Addr,
+    pub iface: usize,
+    pub metric: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RouteEntry6 {
+    pub kind: RouteKind,
+    pub network: Ipv6Cidr,
+    pub next_hop: Option<Ipv6Addr>,
+    pub iface: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -314,6 +534,8 @@ pub struct RouteEntry {
     /// `None` per le reti direttamente connesse.
     pub next_hop: Option<Ipv4Addr>,
     pub iface: usize,
+    /// Metrica (hop count per RIP, 0 altrimenti).
+    pub metric: u8,
 }
 
 /// Pacchetto in attesa che l'ARP risolva il next hop.
@@ -322,6 +544,16 @@ pub struct PendingPacket {
     pub iface: usize,
     pub next_hop: Ipv4Addr,
     pub packet: Ipv4Packet,
+    pub pdu_id: u64,
+    pub since_tick: u64,
+}
+
+/// Pacchetto IPv6 in attesa del Neighbor Discovery.
+#[derive(Clone, Debug)]
+pub struct PendingPacket6 {
+    pub iface: usize,
+    pub next_hop: Ipv6Addr,
+    pub packet: Ipv6Packet,
     pub pdu_id: u64,
     pub since_tick: u64,
 }
@@ -343,11 +575,34 @@ pub struct RuntimeState {
     pub mac_table: BTreeMap<(u16, Mac), usize>,
     pub pending: Vec<PendingPacket>,
     pub dhcp: DhcpClientState,
+    pub rip_routes: Vec<RipRoute>,
+    /// Contatori delle regole ACL: (nome ACL, indice regola) → pacchetti.
+    pub acl_hits: BTreeMap<(String, usize), u64>,
+    pub nat_table: Vec<NatEntry>,
+    /// Neighbor cache IPv6.
+    pub nd_table: BTreeMap<Ipv6Addr, Mac>,
+    pub pending6: Vec<PendingPacket6>,
+    /// Access point a cui il client è associato.
+    pub assoc: Option<DeviceId>,
+    /// Access point: MAC dei client wireless → dispositivo.
+    pub wifi_table: BTreeMap<Mac, DeviceId>,
 }
 
 impl Default for RuntimeState {
     fn default() -> Self {
-        Self { arp_table: BTreeMap::new(), mac_table: BTreeMap::new(), pending: Vec::new(), dhcp: DhcpClientState::Idle }
+        Self {
+            arp_table: BTreeMap::new(),
+            mac_table: BTreeMap::new(),
+            pending: Vec::new(),
+            dhcp: DhcpClientState::Idle,
+            rip_routes: Vec::new(),
+            acl_hits: BTreeMap::new(),
+            nat_table: Vec::new(),
+            nd_table: BTreeMap::new(),
+            pending6: Vec::new(),
+            assoc: None,
+            wifi_table: BTreeMap::new(),
+        }
     }
 }
 
@@ -383,6 +638,23 @@ pub struct Device {
     pub services: Services,
     #[serde(default)]
     pub dns_records: Vec<(String, Ipv4Addr)>,
+    #[serde(default)]
+    pub rip: Option<RipConfig>,
+    /// ACL numerate e con nome.
+    #[serde(default)]
+    pub acls: BTreeMap<String, Acl>,
+    #[serde(default)]
+    pub nat: NatConfig,
+    /// `ipv6 unicast-routing`
+    #[serde(default)]
+    pub ipv6_routing: bool,
+    #[serde(default)]
+    pub ipv6_routes: Vec<StaticRoute6>,
+    /// Default gateway IPv6 dei terminali.
+    #[serde(default)]
+    pub ipv6_gateway: Option<Ipv6Addr>,
+    #[serde(default)]
+    pub wifi: WifiConfig,
     #[serde(skip)]
     pub state: RuntimeState,
 }
@@ -392,35 +664,19 @@ impl Device {
         let mut interfaces: Vec<Interface> = kind
             .default_ports()
             .into_iter()
-            .map(|name| Interface {
-                name,
-                mac: macs(),
-                ip: None,
+            .map(|name| {
+                let wl = name.starts_with("Wireless");
                 // Come sui router reali, le interfacce dei router partono spente.
-                enabled: !kind.is_router(),
-                link: None,
-                kind: IfaceKind::Physical,
-                switchport: SwitchPort::default(),
-                description: String::new(),
-                dhcp_client: false,
-                helper: None,
+                let mut i = Interface::new(name, macs(), if wl { IfaceKind::Wireless } else { IfaceKind::Physical }, !kind.is_router());
+                // Gli smartphone chiedono l'indirizzo al DHCP appena si collegano al Wi-Fi.
+                i.dhcp_client = wl && kind == DeviceKind::Smartphone;
+                i
             })
             .collect();
         let mut vlans = BTreeMap::new();
         if kind == DeviceKind::Switch {
             vlans.insert(1, "default".to_string());
-            interfaces.push(Interface {
-                name: "Vlan1".into(),
-                mac: macs(),
-                ip: None,
-                enabled: false,
-                link: None,
-                kind: IfaceKind::Svi { vlan: 1 },
-                switchport: SwitchPort::default(),
-                description: String::new(),
-                dhcp_client: false,
-                helper: None,
-            });
+            interfaces.push(Interface::new("Vlan1".into(), macs(), IfaceKind::Svi { vlan: 1 }, false));
         }
         Self {
             id,
@@ -439,6 +695,13 @@ impl Device {
             dhcp_leases: Vec::new(),
             services: Services::default(),
             dns_records: Vec::new(),
+            rip: None,
+            acls: BTreeMap::new(),
+            nat: NatConfig::default(),
+            ipv6_routing: false,
+            ipv6_routes: Vec::new(),
+            ipv6_gateway: None,
+            wifi: WifiConfig::default(),
             state: RuntimeState::default(),
         }
     }
@@ -450,7 +713,20 @@ impl Device {
     }
 
     pub fn first_free_iface(&self) -> Option<usize> {
-        self.interfaces.iter().position(|i| i.is_physical() && i.link.is_none())
+        self.interfaces.iter().position(|i| i.is_cable_port() && i.link.is_none())
+    }
+
+    /// Prima porta libera adatta a un collegamento verso un dispositivo di tipo `peer`:
+    /// tra due router si preferiscono le porte seriali (dorsale WAN).
+    pub fn free_iface_for(&self, peer: DeviceKind) -> Option<usize> {
+        let free = |want_serial: bool| {
+            self.interfaces.iter().position(|i| i.is_cable_port() && i.link.is_none() && i.is_serial() == want_serial)
+        };
+        if self.kind.is_router() && peer.is_router() {
+            free(true).or_else(|| free(false))
+        } else {
+            free(false).or_else(|| free(true))
+        }
     }
 
     /// Porta fisica che porta il traffico dell'interfaccia (logica o fisica).
@@ -468,11 +744,17 @@ impl Device {
             IfaceKind::Physical => i.enabled && i.link.is_some(),
             IfaceKind::Sub { parent, .. } => i.enabled && self.iface_up(parent),
             IfaceKind::Svi { vlan } => i.enabled && self.vlans.contains_key(&vlan),
+            IfaceKind::Wireless => i.enabled && (self.kind == DeviceKind::AccessPoint || self.state.assoc.is_some()),
         }
     }
 
     pub fn svi_for_vlan(&self, vlan: u16) -> Option<usize> {
         self.interfaces.iter().position(|i| i.kind == IfaceKind::Svi { vlan })
+    }
+
+    /// Indice della scheda wireless.
+    pub fn wireless_iface(&self) -> Option<usize> {
+        self.interfaces.iter().position(|i| i.is_wireless())
     }
 
     /// L'indirizzo IP appartiene a una delle interfacce operative del dispositivo?
@@ -481,7 +763,28 @@ impl Device {
     }
 
     pub fn primary_ip(&self) -> Option<Ipv4Cidr> {
-        self.interfaces.iter().find_map(|i| i.ip)
+        // Preferisce le interfacce operative (es. il Wi-Fi associato di un laptop).
+        let up = (0..self.interfaces.len()).filter(|i| self.iface_up(*i)).find_map(|i| self.interfaces[i].ip);
+        up.or_else(|| self.interfaces.iter().find_map(|i| i.ip))
+    }
+
+    /// Primo indirizzo IPv6 globale.
+    pub fn primary_ip6(&self) -> Option<Ipv6Cidr> {
+        self.interfaces.iter().find_map(|i| i.ipv6.first().copied())
+    }
+
+    /// IPv6 è attivo sull'interfaccia (ha almeno il link-local)?
+    pub fn ipv6_active(&self, iface: usize) -> bool {
+        let i = &self.interfaces[iface];
+        i.ipv6_enabled || i.ipv6_autoconfig || !i.ipv6.is_empty() || (self.kind.is_host() && i.is_nic())
+    }
+
+    /// L'indirizzo IPv6 appartiene al dispositivo (globale o link-local)?
+    pub fn owns_ip6(&self, ip: Ipv6Addr) -> bool {
+        (0..self.interfaces.len()).any(|n| {
+            let i = &self.interfaces[n];
+            i.enabled && self.ipv6_active(n) && (i.link_local6() == ip || i.ipv6.iter().any(|c| c.addr == ip))
+        })
     }
 
     /// Crea (o restituisce) la sottointerfaccia `parent.n` di un router.
@@ -491,18 +794,7 @@ impl Device {
             return i;
         }
         let mac = self.interfaces[parent].mac;
-        self.interfaces.push(Interface {
-            name,
-            mac,
-            ip: None,
-            enabled: true,
-            link: None,
-            kind: IfaceKind::Sub { parent, vlan: 0 },
-            switchport: SwitchPort::default(),
-            description: String::new(),
-            dhcp_client: false,
-            helper: None,
-        });
+        self.interfaces.push(Interface::new(name, mac, IfaceKind::Sub { parent, vlan: 0 }, true));
         self.interfaces.len() - 1
     }
 
@@ -511,40 +803,45 @@ impl Device {
         if let Some(i) = self.svi_for_vlan(vlan) {
             return i;
         }
-        self.interfaces.push(Interface {
-            name: format!("Vlan{vlan}"),
-            mac,
-            ip: None,
-            enabled: false,
-            link: None,
-            kind: IfaceKind::Svi { vlan },
-            switchport: SwitchPort::default(),
-            description: String::new(),
-            dhcp_client: false,
-            helper: None,
-        });
+        self.interfaces.push(Interface::new(format!("Vlan{vlan}"), mac, IfaceKind::Svi { vlan }, false));
         self.interfaces.len() - 1
     }
 
-    /// Tabella di routing calcolata: connesse + statiche + default gateway.
-    pub fn routing_table(&self) -> Vec<RouteEntry> {
+    /// Reti direttamente connesse (interfacce operative con IP).
+    pub fn connected_routes(&self) -> Vec<RouteEntry> {
         let mut table = Vec::new();
         for (idx, iface) in self.interfaces.iter().enumerate() {
             if let (Some(ip), true) = (iface.ip, self.iface_up(idx)) {
-                table.push(RouteEntry { kind: RouteKind::Connected, network: ip.as_network(), next_hop: None, iface: idx });
+                table.push(RouteEntry { kind: RouteKind::Connected, network: ip.as_network(), next_hop: None, iface: idx, metric: 0 });
             }
         }
+        table
+    }
+
+    /// Tabella di routing calcolata: connesse + statiche + RIP + default gateway.
+    /// A parità di rete vince la distanza amministrativa più bassa.
+    pub fn routing_table(&self) -> Vec<RouteEntry> {
+        let mut table = self.connected_routes();
         let connected = table.clone();
         let resolve = |nh: Ipv4Addr| connected.iter().find(|r| r.network.contains(nh)).map(|r| r.iface);
 
         if self.kind.is_router() {
             for r in &self.static_routes {
                 if let Some(iface) = resolve(r.next_hop) {
+                    let net = r.network.as_network();
+                    if !table.iter().any(|e| e.network == net && e.kind == RouteKind::Connected) {
+                        table.push(RouteEntry { kind: RouteKind::Static, network: net, next_hop: Some(r.next_hop), iface, metric: 0 });
+                    }
+                }
+            }
+            for r in &self.state.rip_routes {
+                if self.iface_up(r.iface) && !table.iter().any(|e| e.network == r.network) {
                     table.push(RouteEntry {
-                        kind: RouteKind::Static,
-                        network: r.network.as_network(),
+                        kind: RouteKind::Rip,
+                        network: r.network,
                         next_hop: Some(r.next_hop),
-                        iface,
+                        iface: r.iface,
+                        metric: r.metric,
                     });
                 }
             }
@@ -555,6 +852,7 @@ impl Device {
                     network: Ipv4Cidr::new(Ipv4Addr::UNSPECIFIED, 0),
                     next_hop: Some(gw),
                     iface,
+                    metric: 0,
                 });
             }
         }
@@ -566,8 +864,71 @@ impl Device {
         self.routing_table()
             .into_iter()
             .filter(|r| r.network.contains(dst))
+            .max_by_key(|r| (r.network.prefix, 255 - r.kind.distance()))
+            .map(|r| (r.iface, r.next_hop.unwrap_or(dst)))
+    }
+
+    /// Tabella di routing IPv6: connesse, statiche (router) o default gateway (terminali).
+    pub fn routing_table6(&self) -> Vec<RouteEntry6> {
+        let mut table = Vec::new();
+        for (idx, iface) in self.interfaces.iter().enumerate() {
+            if !self.iface_up(idx) || !self.ipv6_active(idx) {
+                continue;
+            }
+            for c in &iface.ipv6 {
+                let net = c.as_network();
+                if !table.iter().any(|e: &RouteEntry6| e.network == net && e.iface == idx) {
+                    table.push(RouteEntry6 { kind: RouteKind::Connected, network: net, next_hop: None, iface: idx });
+                }
+            }
+        }
+        let connected = table.clone();
+        let resolve = |nh: Ipv6Addr| connected.iter().find(|r| r.network.contains(nh)).map(|r| r.iface);
+        let first_v6_up = (0..self.interfaces.len()).find(|i| self.iface_up(*i) && self.ipv6_active(*i));
+        if self.kind.is_router() {
+            for r in &self.ipv6_routes {
+                let iface = match (&r.iface, r.next_hop) {
+                    (Some(name), _) => self.iface_by_name(name).filter(|i| self.iface_up(*i)),
+                    (None, Some(nh)) => resolve(nh),
+                    (None, None) => None,
+                };
+                if let Some(iface) = iface {
+                    table.push(RouteEntry6 { kind: RouteKind::Static, network: r.network.as_network(), next_hop: r.next_hop, iface });
+                }
+            }
+        } else if let (Some(gw), Some(first)) = (self.ipv6_gateway, first_v6_up) {
+            let iface = if crate::addr::is_link_local6(gw) { Some(first) } else { resolve(gw) };
+            if let Some(iface) = iface {
+                table.push(RouteEntry6 {
+                    kind: RouteKind::Default,
+                    network: Ipv6Cidr::new(Ipv6Addr::UNSPECIFIED, 0),
+                    next_hop: Some(gw),
+                    iface,
+                });
+            }
+        }
+        table
+    }
+
+    /// Ricerca IPv6. I link-local sono sempre "on-link" sulla prima interfaccia IPv6 attiva.
+    pub fn lookup_route6(&self, dst: Ipv6Addr) -> Option<(usize, Ipv6Addr)> {
+        if crate::addr::is_link_local6(dst) {
+            return (0..self.interfaces.len()).find(|i| self.iface_up(*i) && self.ipv6_active(*i)).map(|i| (i, dst));
+        }
+        self.routing_table6()
+            .into_iter()
+            .filter(|r| r.network.contains(dst))
             .max_by_key(|r| (r.network.prefix, r.kind == RouteKind::Connected))
             .map(|r| (r.iface, r.next_hop.unwrap_or(dst)))
+    }
+
+    /// Indirizzo sorgente IPv6 da usare uscendo da `iface` verso `dst`.
+    pub fn src_ip6(&self, iface: usize, dst: Ipv6Addr) -> Ipv6Addr {
+        let i = &self.interfaces[iface];
+        if crate::addr::is_link_local6(dst) || dst.is_multicast() {
+            return i.link_local6();
+        }
+        i.ipv6.iter().find(|c| c.contains(dst)).or(i.ipv6.first()).map(|c| c.addr).unwrap_or_else(|| i.link_local6())
     }
 
     pub fn is_excluded(&self, ip: Ipv4Addr) -> bool {
@@ -585,7 +946,7 @@ pub fn free_ports(dev: &Device) -> Vec<(usize, String)> {
     dev.interfaces
         .iter()
         .enumerate()
-        .filter(|(_, i)| i.is_physical() && i.link.is_none())
+        .filter(|(_, i)| i.is_cable_port() && i.link.is_none())
         .map(|(n, i)| (n, i.name.clone()))
         .collect()
 }

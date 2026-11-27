@@ -1,11 +1,13 @@
 //! Rappresentazione delle PDU che viaggiano sulla rete simulata.
 
-use crate::addr::Mac;
+use crate::addr::{Ipv4Cidr, Ipv6Cidr, Mac};
 use serde::{Deserialize, Serialize};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub const ETHERTYPE_IPV4: u16 = 0x0800;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
+pub const ETHERTYPE_IPV6: u16 = 0x86dd;
+pub const PORT_RIP: u16 = 520;
 pub const PORT_DHCP_SERVER: u16 = 67;
 pub const PORT_DHCP_CLIENT: u16 = 68;
 pub const PORT_DNS: u16 = 53;
@@ -31,6 +33,8 @@ pub enum IcmpKind {
     DestUnreachable,
     EchoRequest,
     TimeExceeded,
+    /// Destination unreachable, codice 13: bloccato da una ACL.
+    AdminProhibited,
 }
 
 impl IcmpKind {
@@ -40,6 +44,7 @@ impl IcmpKind {
             IcmpKind::DestUnreachable => (3, 1),
             IcmpKind::EchoRequest => (8, 0),
             IcmpKind::TimeExceeded => (11, 0),
+            IcmpKind::AdminProhibited => (3, 13),
         }
     }
 
@@ -49,11 +54,12 @@ impl IcmpKind {
             IcmpKind::DestUnreachable => "Destination Unreachable",
             IcmpKind::EchoRequest => "Echo Request",
             IcmpKind::TimeExceeded => "Time Exceeded",
+            IcmpKind::AdminProhibited => "Destination Unreachable (administratively prohibited)",
         }
     }
 
     pub fn is_error(&self) -> bool {
-        matches!(self, IcmpKind::DestUnreachable | IcmpKind::TimeExceeded)
+        matches!(self, IcmpKind::DestUnreachable | IcmpKind::TimeExceeded | IcmpKind::AdminProhibited)
     }
 }
 
@@ -114,10 +120,25 @@ pub struct DnsMessage {
     pub answer: Option<Ipv4Addr>,
 }
 
+/// Una rotta annunciata in un messaggio RIP.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RipEntry {
+    pub network: Ipv4Cidr,
+    pub metric: u8,
+}
+
+/// RIP Response (RFC 2453): elenco di reti con la loro metrica (hop count).
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RipMessage {
+    pub version: u8,
+    pub entries: Vec<RipEntry>,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum AppData {
     Dhcp(DhcpMessage),
     Dns(DnsMessage),
+    Rip(RipMessage),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -157,10 +178,98 @@ impl Ipv4Packet {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Icmp6Kind {
+    EchoRequest,
+    EchoReply,
+    DestUnreachable,
+    TimeExceeded,
+    RouterSolicitation,
+    RouterAdvertisement,
+    NeighborSolicitation,
+    NeighborAdvertisement,
+}
+
+impl Icmp6Kind {
+    pub fn type_num(&self) -> u8 {
+        match self {
+            Icmp6Kind::DestUnreachable => 1,
+            Icmp6Kind::TimeExceeded => 3,
+            Icmp6Kind::EchoRequest => 128,
+            Icmp6Kind::EchoReply => 129,
+            Icmp6Kind::RouterSolicitation => 133,
+            Icmp6Kind::RouterAdvertisement => 134,
+            Icmp6Kind::NeighborSolicitation => 135,
+            Icmp6Kind::NeighborAdvertisement => 136,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Icmp6Kind::EchoRequest => "Echo Request",
+            Icmp6Kind::EchoReply => "Echo Reply",
+            Icmp6Kind::DestUnreachable => "Destination Unreachable",
+            Icmp6Kind::TimeExceeded => "Time Exceeded",
+            Icmp6Kind::RouterSolicitation => "Router Solicitation",
+            Icmp6Kind::RouterAdvertisement => "Router Advertisement",
+            Icmp6Kind::NeighborSolicitation => "Neighbor Solicitation",
+            Icmp6Kind::NeighborAdvertisement => "Neighbor Advertisement",
+        }
+    }
+
+    pub fn is_error(&self) -> bool {
+        matches!(self, Icmp6Kind::DestUnreachable | Icmp6Kind::TimeExceeded)
+    }
+
+    /// Messaggio del Neighbor Discovery Protocol (RFC 4861).
+    pub fn is_ndp(&self) -> bool {
+        matches!(
+            self,
+            Icmp6Kind::RouterSolicitation
+                | Icmp6Kind::RouterAdvertisement
+                | Icmp6Kind::NeighborSolicitation
+                | Icmp6Kind::NeighborAdvertisement
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Icmp6Packet {
+    pub kind: Icmp6Kind,
+    #[serde(default)]
+    pub id: u16,
+    #[serde(default)]
+    pub seq: u16,
+    /// Indirizzo cercato (NS) o annunciato (NA).
+    #[serde(default)]
+    pub target: Option<Ipv6Addr>,
+    /// Opzione "link-layer address" di NS/NA/RA.
+    #[serde(default)]
+    pub mac: Option<Mac>,
+    /// Prefissi annunciati in un Router Advertisement.
+    #[serde(default)]
+    pub prefixes: Vec<Ipv6Cidr>,
+}
+
+impl Icmp6Packet {
+    pub fn new(kind: Icmp6Kind) -> Self {
+        Self { kind, id: 0, seq: 0, target: None, mac: None, prefixes: Vec::new() }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Ipv6Packet {
+    pub src: Ipv6Addr,
+    pub dst: Ipv6Addr,
+    pub hop_limit: u8,
+    pub payload: Icmp6Packet,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum EtherPayload {
     Arp(ArpPacket),
     Ipv4(Ipv4Packet),
+    Ipv6(Ipv6Packet),
 }
 
 /// Frame Ethernet II, eventualmente con tag 802.1Q.
@@ -173,6 +282,9 @@ pub struct Frame {
     #[serde(default)]
     pub vlan: Option<u16>,
     pub payload: EtherPayload,
+    /// Viaggia su un collegamento seriale (incapsulamento HDLC invece di Ethernet).
+    #[serde(default)]
+    pub hdlc: bool,
 }
 
 /// Un livello del modello OSI con le sue righe descrittive (per l'ispettore PDU).
@@ -188,10 +300,15 @@ fn opt_ip(v: Option<Ipv4Addr>) -> String {
 }
 
 impl Frame {
+    pub fn new(pdu_id: u64, src: Mac, dst: Mac, payload: EtherPayload) -> Self {
+        Self { pdu_id, src, dst, vlan: None, payload, hdlc: false }
+    }
+
     pub fn ethertype(&self) -> u16 {
         match self.payload {
             EtherPayload::Arp(_) => ETHERTYPE_ARP,
             EtherPayload::Ipv4(_) => ETHERTYPE_IPV4,
+            EtherPayload::Ipv6(_) => ETHERTYPE_IPV6,
         }
     }
 
@@ -204,8 +321,11 @@ impl Frame {
                 L4::Udp(u) => match u.payload {
                     AppData::Dhcp(_) => "DHCP",
                     AppData::Dns(_) => "DNS",
+                    AppData::Rip(_) => "RIP",
                 },
             },
+            EtherPayload::Ipv6(ip) if ip.payload.kind.is_ndp() => "NDP",
+            EtherPayload::Ipv6(_) => "ICMPv6",
         }
     }
 
@@ -225,8 +345,23 @@ impl Frame {
                         format!("DNS risposta {} = {}", d.name, opt_ip(d.answer))
                     }
                     AppData::Dns(d) => format!("DNS query {} → {}", d.name, ip.dst),
+                    AppData::Rip(r) => format!("RIPv{} update da {}: {} reti", r.version, ip.src, r.entries.len()),
                 },
             },
+            EtherPayload::Ipv6(ip) => {
+                let i = &ip.payload;
+                match i.kind {
+                    Icmp6Kind::NeighborSolicitation => {
+                        format!("NDP chi ha {}? Risponda a {}", i.target.map(|t| t.to_string()).unwrap_or_default(), ip.src)
+                    }
+                    Icmp6Kind::NeighborAdvertisement => {
+                        format!("NDP {} è a {}", i.target.map(|t| t.to_string()).unwrap_or_default(), i.mac.map(|m| m.to_string()).unwrap_or_default())
+                    }
+                    Icmp6Kind::RouterSolicitation => format!("NDP Router Solicitation da {}", ip.src),
+                    Icmp6Kind::RouterAdvertisement => format!("NDP Router Advertisement da {}", ip.src),
+                    k => format!("ICMPv6 {} {} → {} (seq {}, hop {})", k.label(), ip.src, ip.dst, i.seq, ip.hop_limit),
+                }
+            }
         };
         s + &tag
     }
@@ -241,7 +376,15 @@ impl Frame {
             eth.push(("802.1Q VLAN ID".into(), v.to_string()));
         }
         eth.push(("EtherType".into(), format!("0x{:04x}", self.ethertype())));
-        let mut out = vec![LayerInfo { layer: 2, title: "Ethernet II".into(), fields: eth }];
+        let mut out = if self.hdlc {
+            vec![LayerInfo {
+                layer: 2,
+                title: "HDLC (collegamento seriale)".into(),
+                fields: vec![("Indirizzo".into(), "0x8F (punto-punto)".into()), ("Protocollo".into(), format!("0x{:04x}", self.ethertype()))],
+            }]
+        } else {
+            vec![LayerInfo { layer: 2, title: "Ethernet II".into(), fields: eth }]
+        };
         match &self.payload {
             EtherPayload::Arp(a) => out.push(LayerInfo {
                 layer: 2,
@@ -309,6 +452,15 @@ impl Frame {
                                     ("DNS".into(), opt_ip(d.dns)),
                                 ],
                             }),
+                            AppData::Rip(r) => out.push(LayerInfo {
+                                layer: 7,
+                                title: format!("RIP versione {} (Response)", r.version),
+                                fields: r
+                                    .entries
+                                    .iter()
+                                    .map(|e| (format!("Rete {}", e.network), format!("metrica {}", e.metric)))
+                                    .collect(),
+                            }),
                             AppData::Dns(d) => out.push(LayerInfo {
                                 layer: 7,
                                 title: if d.response { "DNS risposta".into() } else { "DNS query".into() },
@@ -321,6 +473,34 @@ impl Frame {
                         }
                     }
                 }
+            }
+            EtherPayload::Ipv6(ip) => {
+                out.push(LayerInfo {
+                    layer: 3,
+                    title: "IPv6".into(),
+                    fields: vec![
+                        ("IP sorgente".into(), ip.src.to_string()),
+                        ("IP destinazione".into(), ip.dst.to_string()),
+                        ("Hop limit".into(), ip.hop_limit.to_string()),
+                        ("Next header".into(), "58 (ICMPv6)".into()),
+                    ],
+                });
+                let i = &ip.payload;
+                let mut f = vec![("Tipo".into(), format!("{} ({})", i.kind.type_num(), i.kind.label()))];
+                if matches!(i.kind, Icmp6Kind::EchoRequest | Icmp6Kind::EchoReply) || i.kind.is_error() {
+                    f.push(("Identificatore".into(), i.id.to_string()));
+                    f.push(("Sequenza".into(), i.seq.to_string()));
+                }
+                if let Some(t) = i.target {
+                    f.push(("Target".into(), t.to_string()));
+                }
+                if let Some(m) = i.mac {
+                    f.push(("Link-layer address".into(), m.to_string()));
+                }
+                for p in &i.prefixes {
+                    f.push(("Prefisso".into(), p.to_string()));
+                }
+                out.push(LayerInfo { layer: 3, title: "ICMPv6".into(), fields: f });
             }
         }
         out
