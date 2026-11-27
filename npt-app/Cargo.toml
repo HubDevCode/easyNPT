@@ -28,7 +28,9 @@ android_logger = "0.15"
 log = "0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-eframe = "0.37.0"
+# Sul web: renderer WebGL (glow). Quello predefinito (wgpu) chiede texture da 8192 px
+# e non parte sui telefoni la cui GPU ne permette solo 4096.
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "web_screen_reader", "glow"] }
 rfd = "0.18.0"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

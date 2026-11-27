@@ -23,6 +23,8 @@
     #barra button { font: 14px system-ui, sans-serif; padding: 8px 14px; border-radius: 18px; border: none; cursor: pointer;
                     background: #376ebe; color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
     #barra button.secondario { background: #ffffff; color: #376ebe; }
+    /* Telefono in verticale: la palette è in basso, il pulsante sale sopra di lei. */
+    @media (orientation: portrait) and (max-width: 899px) { #barra { bottom: 118px; } }
     .nascosto { display: none !important; }
   </style>
 </head>

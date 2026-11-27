@@ -11,38 +11,114 @@ const GRID: Color32 = Color32::from_rgb(228, 232, 238);
 
 impl NptApp {
     // ------------------------------------------------------------------
-    // Palette a sinistra
+    // Palette degli strumenti: colonna a sinistra, oppure barra orizzontale
+    // in basso sugli schermi in verticale (telefoni Android e web mobile).
     // ------------------------------------------------------------------
 
-    pub fn left_panel(&mut self, ui: &mut egui::Ui) {
+    const TOOLS: [(Tool, &'static str, &'static str, &'static str); 5] = [
+        (Tool::Select, "🖱", "Seleziona", "Seleziona"),
+        (Tool::Cable, "🔌", "Cavo", "Cavo"),
+        (Tool::Pdu, "✉", "PDU semplice", "PDU"),
+        (Tool::Note, "🗒", "Nota", "Nota"),
+        (Tool::Delete, "🗑", "Elimina", "Elimina"),
+    ];
+
+    const GROUPS: [(&'static str, [DeviceKind; 4]); 2] = [
+        ("Dispositivi di rete", [DeviceKind::Router, DeviceKind::Switch, DeviceKind::Hub, DeviceKind::AccessPoint]),
+        ("Dispositivi finali", [DeviceKind::Pc, DeviceKind::Laptop, DeviceKind::Server, DeviceKind::Smartphone]),
+    ];
+
+    pub fn tools_panel(&mut self, ui: &mut egui::Ui) {
+        if self.tools_at_bottom(ui.ctx()) {
+            self.bottom_tools(ui);
+        } else {
+            self.left_tools(ui);
+        }
+    }
+
+    /// Schermo stretto e in verticale: la palette va in basso, in orizzontale.
+    pub fn tools_at_bottom(&self, ctx: &egui::Context) -> bool {
+        let r = ctx.content_rect();
+        r.height() > r.width() && r.width() < 900.0
+    }
+
+    fn left_tools(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("tools").resizable(false).exact_size(138.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Strumenti").strong());
-                let tools = [
-                    (Tool::Select, "🖱 Seleziona"),
-                    (Tool::Cable, "🔌 Cavo"),
-                    (Tool::Pdu, "✉ PDU semplice"),
-                    (Tool::Note, "🗒 Nota"),
-                    (Tool::Delete, "🗑 Elimina"),
-                ];
-                for (tool, label) in tools {
-                    if ui.add_sized([126.0, 24.0], egui::Button::selectable(self.tool == tool, label)).clicked() {
+                for (tool, icon, label, _) in Self::TOOLS {
+                    if ui.add_sized([126.0, 24.0], egui::Button::selectable(self.tool == tool, format!("{icon} {label}"))).clicked() {
                         self.set_tool(tool);
                     }
                 }
-                for (title, kinds) in [
-                    ("Dispositivi di rete", &[DeviceKind::Router, DeviceKind::Switch, DeviceKind::Hub, DeviceKind::AccessPoint][..]),
-                    ("Dispositivi finali", &[DeviceKind::Pc, DeviceKind::Laptop, DeviceKind::Server, DeviceKind::Smartphone][..]),
-                ] {
+                for (title, kinds) in Self::GROUPS {
                     ui.separator();
                     ui.label(RichText::new(title).strong());
-                    for &kind in kinds {
+                    for kind in kinds {
                         self.palette_item(ui, kind);
                     }
                 }
             });
         });
+    }
+
+    fn bottom_tools(&mut self, ui: &mut egui::Ui) {
+        // Altezza fissa e una sola riga di elementi (niente layout annidati): il contenuto
+        // non può uscire dal pannello, altrimenti l'area di lavoro gli disegnerebbe sopra.
+        const ITEM: Vec2 = Vec2::new(56.0, 64.0);
+        let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(6, 4));
+        egui::Panel::bottom("tools-bottom").resizable(false).frame(frame).exact_size(ITEM.y + 8.0).show(ui, |ui| {
+            egui::ScrollArea::horizontal()
+                .max_height(ITEM.y)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                        for (n, (tool, icon, _, short)) in Self::TOOLS.into_iter().enumerate() {
+                            let draw = |p: &egui::Painter, c: Pos2| {
+                                p.text(c, Align2::CENTER_CENTER, icon, FontId::proportional(20.0), Color32::from_gray(60));
+                            };
+                            self.bottom_item(ui, (n == 0).then_some("Strumenti"), self.tool == tool, draw, short, tool);
+                        }
+                        for (title, kinds) in Self::GROUPS {
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(9.0, ITEM.y), Sense::hover());
+                            ui.painter().vline(r.center().x, r.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
+                            for (n, kind) in kinds.into_iter().enumerate() {
+                                let selected = self.tool == Tool::Place(kind);
+                                let draw = |p: &egui::Painter, c: Pos2| icons::draw_device(p, c, kind, 0.46);
+                                let next = if selected { Tool::Select } else { Tool::Place(kind) };
+                                self.bottom_item(ui, (n == 0).then_some(title), selected, draw, kind.label(), next);
+                            }
+                        }
+                        ui.add_space(6.0);
+                    });
+                });
+        });
+    }
+
+    /// Elemento della barra in basso: titolo del gruppo (solo sul primo), poi un pulsante
+    /// con il disegno e un'etichetta piccola sotto.
+    fn bottom_item(&mut self, ui: &mut egui::Ui, title: Option<&str>, selected: bool, draw: impl FnOnce(&egui::Painter, Pos2), label: &str, tool: Tool) {
+        let (cell, resp) = ui.allocate_exact_size(Vec2::new(56.0, 64.0), Sense::click());
+        if let Some(t) = title {
+            ui.painter().text(cell.left_top(), Align2::LEFT_TOP, t, FontId::proportional(11.0), ui.visuals().strong_text_color());
+        }
+        let rect = Rect::from_min_max(cell.left_top() + Vec2::new(0.0, 14.0), cell.right_bottom());
+        let bg = if selected {
+            Color32::from_rgb(255, 236, 200)
+        } else if resp.hovered() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 6.0, bg);
+        draw(ui.painter(), rect.center() - Vec2::new(0.0, 7.0));
+        let text_color = if selected { Color32::BLACK } else { ui.visuals().text_color() };
+        ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 2.0), Align2::CENTER_BOTTOM, label, FontId::proportional(10.5), text_color);
+        if resp.clicked() {
+            self.set_tool(tool);
+        }
     }
 
     fn palette_item(&mut self, ui: &mut egui::Ui, kind: DeviceKind) {
@@ -353,13 +429,17 @@ impl NptApp {
         }
 
         if self.net.devices.is_empty() {
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "Scegli un dispositivo a sinistra e clicca qui per aggiungerlo.\nPoi usa lo strumento 🔌 Cavo per collegarli.\nDoppio clic su un dispositivo per configurarlo.",
-                FontId::proportional(16.0),
-                Color32::from_gray(140),
-            );
+            let text = if self.tools_at_bottom(ui.ctx()) {
+                "Scegli un dispositivo nella barra in basso\ne tocca qui per aggiungerlo.\nPoi usa lo strumento 🔌 Cavo per collegarli.\nDoppio tocco su un dispositivo\nper configurarlo."
+            } else {
+                "Scegli un dispositivo a sinistra e clicca qui per aggiungerlo.\nPoi usa lo strumento 🔌 Cavo per collegarli.\nDoppio clic su un dispositivo per configurarlo."
+            };
+            let size = if rect.width() < 520.0 { 14.0 } else { 16.0 };
+            let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), Color32::from_gray(140), rect.width() - 24.0);
+            job.halign = egui::Align::Center;
+            let galley = painter.layout_job(job);
+            let h = galley.size().y;
+            painter.galley(Pos2::new(rect.center().x, rect.center().y - h / 2.0), galley, Color32::from_gray(140));
         }
     }
 

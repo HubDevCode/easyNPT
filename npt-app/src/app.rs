@@ -138,7 +138,7 @@ impl NptApp {
             open_rx,
             files_win: None,
             dirty: false,
-            status: "Pronto. Scegli un dispositivo a sinistra e clicca sull'area di lavoro.".into(),
+            status: "Pronto. Scegli un dispositivo e clicca sull'area di lavoro.".into(),
             last_title: String::new(),
             show_about: false,
             show_help: false,
@@ -189,7 +189,7 @@ impl NptApp {
         self.top_bar(ui);
         self.status_bar(ui);
         let show_side = *self.show_side.get_or_insert(ui.max_rect().width() >= 900.0);
-        self.left_panel(ui);
+        self.tools_panel(ui);
         if show_side {
             self.side_panel(ui);
         }

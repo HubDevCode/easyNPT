@@ -31,6 +31,8 @@ Il programma non richiede software esterno per funzionare: è un solo eseguibile
 La **web app** si installa dal pulsante *Installa l'app* (Chrome, Edge, Android) o da
 *Condividi → Aggiungi a Home* (iPhone/iPad); installata si apre **a schermo intero** e funziona anche offline.
 In ogni versione *Visualizza → Schermo intero* (o F11) attiva il tutto schermo.
+Su telefono (Android e web) in verticale strumenti e dispositivi stanno in una barra orizzontale
+in basso, da scorrere col dito; ruotando lo schermo tornano nella colonna a sinistra.
 
 Il workflow `.github/workflows/build.yml` compila tutte le piattaforme su GitHub Actions
 (macOS si può compilare solo su un Mac o lì) e pubblica la web app su GitHub Pages.
