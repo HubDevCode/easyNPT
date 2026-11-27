@@ -1,10 +1,37 @@
 [package]
 name = "npt-app"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+description = "NPT easy — simulatore di reti didattico"
+
+[lib]
+# cdylib: libreria nativa per l'APK Android; rlib: usata dall'eseguibile desktop/web.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "npt-app"
+path = "src/main.rs"
 
 [dependencies]
-eframe = "0.37.0"
 npt-core = { version = "0.1.0", path = "../npt-core" }
-rfd = "0.18.0"
 serde_json = "1.0.154"
+
+[target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
+eframe = "0.37.0"
+rfd = "0.18.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.37.0", features = ["android-native-activity"] }
+winit = { version = "0.30", features = ["android-native-activity"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = "0.37.0"
+rfd = "0.18.0"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window", "Document", "Element", "HtmlCanvasElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url",
+] }
+
+[package.metadata.android]
+package = "it.netpacket.npteasy"

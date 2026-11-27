@@ -586,6 +586,8 @@ pub struct RuntimeState {
     pub assoc: Option<DeviceId>,
     /// Access point: MAC dei client wireless → dispositivo.
     pub wifi_table: BTreeMap<Mac, DeviceId>,
+    /// Server DHCP: indirizzi offerti e non ancora confermati (riservati).
+    pub dhcp_offers: Vec<DhcpLease>,
 }
 
 impl Default for RuntimeState {
@@ -602,6 +604,7 @@ impl Default for RuntimeState {
             pending6: Vec::new(),
             assoc: None,
             wifi_table: BTreeMap::new(),
+            dhcp_offers: Vec::new(),
         }
     }
 }

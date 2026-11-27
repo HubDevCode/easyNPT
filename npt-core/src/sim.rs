@@ -1258,6 +1258,7 @@ impl Network {
                 || dev.interfaces.iter().any(|i| i.ip.map(|c| c.addr) == Some(ip))
                 || pool.default_router == Some(ip)
                 || dev.dhcp_leases.iter().any(|l| l.ip == ip && l.mac != msg.client_mac)
+                || dev.state.dhcp_offers.iter().any(|l| l.ip == ip && l.mac != msg.client_mac)
         };
         let existing = dev.dhcp_leases.iter().find(|l| l.mac == msg.client_mac && net.contains(l.ip)).map(|l| l.ip);
 
@@ -1284,10 +1285,16 @@ impl Network {
                 }
             }
         };
-        if reply_op == DhcpOp::Ack {
-            let dev = self.devices.get_mut(&to.device).unwrap();
-            dev.dhcp_leases.retain(|l| l.mac != msg.client_mac);
-            dev.dhcp_leases.push(DhcpLease { mac: msg.client_mac, ip });
+        let dev = self.devices.get_mut(&to.device).unwrap();
+        dev.state.dhcp_offers.retain(|l| l.mac != msg.client_mac);
+        match reply_op {
+            DhcpOp::Ack => {
+                dev.dhcp_leases.retain(|l| l.mac != msg.client_mac);
+                dev.dhcp_leases.push(DhcpLease { mac: msg.client_mac, ip });
+            }
+            // L'indirizzo offerto resta riservato finché il client non conferma.
+            DhcpOp::Offer => dev.state.dhcp_offers.push(DhcpLease { mac: msg.client_mac, ip }),
+            _ => {}
         }
         self.log(to.device, EventKind::Received, format!("DHCP {}: rispondo {} {ip}", msg.op.label(), reply_op.label()), Some(frame));
         let reply = DhcpMessage {

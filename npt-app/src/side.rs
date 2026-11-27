@@ -135,8 +135,29 @@ impl NptApp {
         if let Some(gw) = dev.gateway {
             ui.label(format!("Gateway: {gw}"));
         }
+        if let Some(gw) = dev.ipv6_gateway {
+            ui.label(format!("Gateway IPv6: {gw}"));
+        }
         if let Some(dns) = dev.dns_server {
             ui.label(format!("Server DNS: {dns}"));
+        }
+        let v6: Vec<String> = dev.interfaces.iter().flat_map(|i| i.ipv6.iter().map(move |c| format!("{} {c}", short_iface_name(&i.name)))).collect();
+        if !v6.is_empty() {
+            ui.label(RichText::new("IPv6").strong());
+            for l in v6 {
+                ui.label(RichText::new(l).monospace().size(11.5));
+            }
+        }
+        if dev.kind.is_wifi_client() {
+            match dev.state.assoc {
+                Some(ap) => ui.colored_label(LINK_UP, format!("📶 Wi-Fi: connesso a {} (SSID \"{}\")", self.net.device_name(ap), dev.wifi.ssid)),
+                None => ui.colored_label(LINK_DOWN, format!("📶 Wi-Fi: nessun access point \"{}\" a portata", dev.wifi.ssid)),
+            };
+        }
+        if dev.kind == DeviceKind::AccessPoint {
+            ui.label(format!("📶 SSID \"{}\" — {} — canale {}", dev.wifi.ssid, dev.wifi.security.label(), dev.wifi.channel));
+            let clients = self.net.ap_clients(id);
+            ui.label(format!("Client associati: {}", if clients.is_empty() { "nessuno".into() } else { clients.iter().map(|c| self.net.device_name(*c)).collect::<Vec<_>>().join(", ") }));
         }
 
         ui.add_space(6.0);
@@ -152,8 +173,13 @@ impl NptApp {
                         RouteKind::Local => "L ",
                         RouteKind::Static => "S ",
                         RouteKind::Default => "S*",
+                        RouteKind::Rip => "R ",
                     };
-                    let via = r.next_hop.map(|n| format!("via {n}")).unwrap_or_else(|| "connessa".into());
+                    let via = match (r.kind, r.next_hop) {
+                        (RouteKind::Rip, Some(n)) => format!("[120/{}] via {n}", r.metric),
+                        (_, Some(n)) => format!("via {n}"),
+                        _ => "connessa".into(),
+                    };
                     let ifn = short_iface_name(&dev.interfaces[r.iface].name);
                     ui.label(RichText::new(format!("{code} {} {via}, {ifn}", r.network)).monospace());
                 }
@@ -179,6 +205,28 @@ impl NptApp {
             egui::CollapsingHeader::new("VLAN").id_salt(("vlans", id)).show(ui, |ui| {
                 for (v, name) in &dev.vlans {
                     ui.label(RichText::new(format!("{v:<6}{name}")).monospace());
+                }
+            });
+        }
+        if !dev.state.nat_table.is_empty() || !dev.nat.statics.is_empty() {
+            egui::CollapsingHeader::new("Traduzioni NAT").id_salt(("nat", id)).default_open(true).show(ui, |ui| {
+                for st in &dev.nat.statics {
+                    ui.label(RichText::new(format!("statico {:<16}↔ {}", st.local.to_string(), st.global)).monospace().size(11.5));
+                }
+                for e in &dev.state.nat_table {
+                    let pro = if e.proto == 1 { "icmp" } else { "udp " };
+                    ui.label(RichText::new(format!("{pro} {}:{} → {}:{}", e.local, e.local_port, e.global, e.global_port)).monospace().size(11.5));
+                }
+            });
+        }
+        if !dev.acls.is_empty() {
+            egui::CollapsingHeader::new("ACL").id_salt(("acl", id)).show(ui, |ui| {
+                for (name, acl) in &dev.acls {
+                    ui.label(RichText::new(format!("{} {name}", if acl.extended { "Estesa" } else { "Standard" })).strong());
+                    for (i, r) in acl.rules.iter().enumerate() {
+                        let hits = dev.state.acl_hits.get(&(name.clone(), i)).copied().unwrap_or(0);
+                        ui.label(RichText::new(format!("{:>3} {}  ({hits})", (i + 1) * 10, r.text(acl.extended))).monospace().size(11.5));
+                    }
                 }
             });
         }
@@ -222,15 +270,10 @@ impl NptApp {
             }
         });
         ui.add(egui::Slider::new(&mut self.sim_speed, 0.25..=6.0).text("velocità"));
-        ui.horizontal(|ui| {
-            for (name, c) in [
-                ("ICMP", Color32::from_rgb(150, 80, 200)),
-                ("ARP", Color32::from_rgb(240, 190, 30)),
-                ("DHCP", Color32::from_rgb(60, 170, 220)),
-                ("DNS", Color32::from_rgb(90, 190, 120)),
-            ] {
+        ui.horizontal_wrapped(|ui| {
+            for name in crate::app::LEGEND {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
-                ui.painter().rect_filled(r, 2.0, c);
+                ui.painter().rect_filled(r, 2.0, crate::app::proto_color(name));
                 ui.label(RichText::new(name).small());
             }
         });

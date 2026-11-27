@@ -1,16 +1,34 @@
 //! Stato dell'applicazione, barra superiore e disposizione dei pannelli.
 
 use crate::devwin::DevWin;
+use crate::platform::{self, Loaded};
 use eframe::egui::{self, Color32, RichText, Vec2};
+use npt_core::sim::CableKind;
 use npt_core::{DeviceId, DeviceKind, LinkId, Network};
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub const LINK_UP: Color32 = Color32::from_rgb(40, 170, 80);
 pub const LINK_DOWN: Color32 = Color32::from_rgb(210, 60, 50);
 pub const SELECT: Color32 = Color32::from_rgb(255, 160, 0);
 pub const ACCENT: Color32 = Color32::from_rgb(55, 110, 190);
+
+/// Colore delle buste in simulazione e della legenda, per protocollo.
+pub fn proto_color(proto: &str) -> Color32 {
+    match proto {
+        "ARP" => Color32::from_rgb(240, 190, 30),
+        "DHCP" => Color32::from_rgb(60, 170, 220),
+        "DNS" => Color32::from_rgb(90, 190, 120),
+        "RIP" => Color32::from_rgb(230, 90, 60),
+        "NDP" => Color32::from_rgb(200, 160, 90),
+        "ICMPv6" => Color32::from_rgb(220, 80, 170),
+        _ => Color32::from_rgb(150, 80, 200),
+    }
+}
+
+pub const LEGEND: [&str; 7] = ["ICMP", "ARP", "DHCP", "DNS", "RIP", "ICMPv6", "NDP"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -48,13 +66,15 @@ pub struct PortDialog {
     pub b: DeviceId,
     pub ia: usize,
     pub ib: usize,
+    /// `None` = scelta automatica.
+    pub cable: Option<CableKind>,
 }
 
 /// PDU creata con lo strumento "Simple PDU".
 pub struct UserPdu {
     pub src: DeviceId,
     pub dst: DeviceId,
-    pub dst_ip: Ipv4Addr,
+    pub dst_ip: IpAddr,
     pub ping_index: usize,
 }
 
@@ -76,6 +96,13 @@ pub struct NptApp {
     pub sim_speed: f32,
     pub selected_event: Option<usize>,
     pub file: Option<PathBuf>,
+    /// Nome del file (anche dove non c'è un percorso, es. sul web).
+    pub file_name: Option<String>,
+    open_tx: Sender<Result<Loaded, String>>,
+    open_rx: Receiver<Result<Loaded, String>>,
+    /// Android: finestra "Apri/Salva" sui progetti nella memoria dell'app.
+    #[allow(dead_code)]
+    files_win: Option<String>,
     pub dirty: bool,
     pub status: String,
     last_title: String,
@@ -85,6 +112,7 @@ pub struct NptApp {
 
 impl NptApp {
     pub fn new() -> Self {
+        let (open_tx, open_rx) = channel();
         Self {
             net: Network::new(),
             tool: Tool::Select,
@@ -103,6 +131,10 @@ impl NptApp {
             sim_speed: 1.5,
             selected_event: None,
             file: None,
+            file_name: None,
+            open_tx,
+            open_rx,
+            files_win: None,
             dirty: false,
             status: "Pronto. Scegli un dispositivo a sinistra e clicca sull'area di lavoro.".into(),
             last_title: String::new(),
@@ -111,20 +143,45 @@ impl NptApp {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: PathBuf) {
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Network::from_json(&s)) {
-            Ok(net) => {
+        let r = platform::read_path(path);
+        self.load(r);
+    }
+
+    /// Carica un progetto letto da file (o mostra l'errore).
+    fn load(&mut self, r: Result<Loaded, String>) {
+        match r.and_then(|l| Network::from_json(&l.text).map(|n| (n, l))) {
+            Ok((net, l)) => {
+                let (tx, rx) = (std::mem::replace(&mut self.open_tx, channel().0), std::mem::replace(&mut self.open_rx, channel().1));
                 *self = Self::new();
+                self.open_tx = tx;
+                self.open_rx = rx;
                 self.net = net;
-                self.status = format!("Aperto {}", path.display());
-                self.file = Some(path);
+                self.status = format!("Aperto {}", l.name);
+                self.file_name = Some(l.name);
+                self.file = l.path;
             }
             Err(e) => self.status = format!("Errore apertura: {e}"),
         }
     }
 
+    /// Carica un esempio incorporato nel programma.
+    pub fn load_example(&mut self, name: &str, json: &str) {
+        self.load(Ok(Loaded { name: name.into(), text: json.into(), path: None }));
+        self.file_name = None;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        while let Ok(r) = self.open_rx.try_recv() {
+            self.load(r);
+        }
+        // Associazioni Wi-Fi e protocolli di routing seguono i cambiamenti della rete:
+        // in tempo reale convergono subito, in simulazione i pacchetti si vedono viaggiare.
+        if self.net.refresh() && self.mode == Mode::Realtime {
+            self.net.run_until_idle(npt_core::sim::REALTIME_MAX_TICKS);
+        }
         self.handle_keys(&ctx);
         self.top_bar(ui);
         self.status_bar(ui);
@@ -137,6 +194,8 @@ impl NptApp {
         self.port_dialog_window(&ctx);
         self.about_window(&ctx);
         self.help_window(&ctx);
+        #[cfg(target_os = "android")]
+        self.files_window(&ctx);
         self.sim_animate(&ctx);
         self.update_title(&ctx);
     }
@@ -146,42 +205,107 @@ impl NptApp {
     // ------------------------------------------------------------------
 
     fn new_file(&mut self) {
-        *self = Self { status: "Nuovo progetto".into(), ..Self::new() };
+        let (tx, rx) = (std::mem::replace(&mut self.open_tx, channel().0), std::mem::replace(&mut self.open_rx, channel().1));
+        *self = Self { status: "Nuovo progetto".into(), open_tx: tx, open_rx: rx, ..Self::new() };
     }
 
     fn open_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("NetPackeT", &["npt"]).pick_file() {
-            self.open_path(p);
+        #[cfg(target_os = "android")]
+        {
+            self.files_win = Some(String::new());
         }
+        #[cfg(not(target_os = "android"))]
+        platform::pick_open(self.open_tx.clone());
     }
 
     fn save(&mut self, save_as: bool) {
-        let path = match (&self.file, save_as) {
-            (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new()
-                .add_filter("NetPackeT", &["npt"])
-                .set_file_name("rete.npt")
-                .save_file()
-                .map(|p| if p.extension().is_none() { p.with_extension("npt") } else { p }),
+        let json = match self.net.to_json() {
+            Ok(j) => j,
+            Err(e) => {
+                self.status = format!("Errore salvataggio: {e}");
+                return;
+            }
         };
-        let Some(path) = path else { return };
-        match self.net.to_json().and_then(|j| std::fs::write(&path, j).map_err(|e| e.to_string())) {
-            Ok(()) => {
-                self.status = format!("Salvato {}", path.display());
-                self.file = Some(path);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        let r = platform::save(&json, self.file.as_deref(), save_as);
+        #[cfg(target_arch = "wasm32")]
+        let r = {
+            let _ = save_as;
+            platform::download(&json, self.file_name.as_deref().unwrap_or("rete.npt")).map(Some)
+        };
+        #[cfg(target_os = "android")]
+        let r: Result<Option<platform::Saved>, String> = match (&self.file_name, save_as) {
+            (Some(n), false) => platform::save_named(&json, n.trim_end_matches(".npt")).map(Some),
+            _ => {
+                self.files_win = Some(self.file_name.clone().unwrap_or_else(|| "rete".into()).trim_end_matches(".npt").to_string());
+                Ok(None)
+            }
+        };
+        match r {
+            Ok(Some(saved)) => {
+                self.status = format!("Salvato {}", saved.name);
+                self.file_name = saved.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).or(Some(saved.name));
+                self.file = saved.path;
                 self.dirty = false;
             }
+            Ok(None) => {}
             Err(e) => self.status = format!("Errore salvataggio: {e}"),
         }
     }
 
+    /// Android: elenco dei progetti salvati nella memoria dell'app, con apertura e salvataggio.
+    #[cfg(target_os = "android")]
+    fn files_window(&mut self, ctx: &egui::Context) {
+        let Some(mut name) = self.files_win.clone() else { return };
+        let mut open = true;
+        let mut action: Option<Result<(), PathBuf>> = None;
+        egui::Window::new("Progetti").open(&mut open).collapsible(false).default_width(360.0).show(ctx, |ui| {
+            ui.label(RichText::new("Salva il progetto corrente").strong());
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut name);
+                if ui.button("💾 Salva").clicked() {
+                    action = Some(Ok(()));
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new("Apri un progetto salvato").strong());
+            let files = platform::list_saved();
+            if files.is_empty() {
+                ui.label("Nessun progetto salvato.");
+            }
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                for f in files {
+                    let label = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if ui.button(format!("📂 {label}")).clicked() {
+                        action = Some(Err(f));
+                    }
+                }
+            });
+        });
+        self.files_win = if open { Some(name.clone()) } else { None };
+        match action {
+            Some(Ok(())) => {
+                match self.net.to_json().and_then(|j| platform::save_named(&j, &name)) {
+                    Ok(saved) => {
+                        self.status = format!("Salvato {}", saved.name);
+                        self.file_name = Some(saved.name);
+                        self.file = saved.path;
+                        self.dirty = false;
+                    }
+                    Err(e) => self.status = format!("Errore salvataggio: {e}"),
+                }
+                self.files_win = None;
+            }
+            Some(Err(path)) => {
+                self.files_win = None;
+                self.open_path(path);
+            }
+            None => {}
+        }
+    }
+
     fn update_title(&mut self, ctx: &egui::Context) {
-        let name = self
-            .file
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Senza titolo".into());
+        let name = self.file_name.clone().unwrap_or_else(|| "Senza titolo".into());
         let title = format!("{}{name} — NPT easy", if self.dirty { "• " } else { "" });
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -194,13 +318,17 @@ impl NptApp {
     // ------------------------------------------------------------------
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let (save, open, new) = ctx.input(|i| {
+        let (save, open, new, full) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::S),
                 i.modifiers.command && i.key_pressed(egui::Key::O),
                 i.modifiers.command && i.key_pressed(egui::Key::N),
+                i.key_pressed(egui::Key::F11),
             )
         });
+        if full {
+            platform::toggle_fullscreen(ctx);
+        }
         if save {
             self.save(false);
         }
@@ -305,8 +433,16 @@ impl NptApp {
     }
 
     /// Esegue (o accoda, in simulazione) un ping da `src` all'IP di `dst`.
+    /// Usa IPv4 se possibile, altrimenti l'indirizzo IPv6 globale.
     pub fn send_pdu(&mut self, src: DeviceId, dst: DeviceId) {
-        let Some(dst_ip) = self.net.device(dst).and_then(|d| d.primary_ip()).map(|c| c.addr) else {
+        if self.mode == Mode::Realtime {
+            self.net.converge();
+        }
+        let d = self.net.device(dst);
+        let s = self.net.device(src);
+        let v4 = d.and_then(|d| d.primary_ip()).map(|c| IpAddr::V4(c.addr)).filter(|_| s.is_some_and(|s| s.primary_ip().is_some()));
+        let v6 = d.and_then(|d| d.primary_ip6()).map(|c| IpAddr::V6(c.addr));
+        let Some(dst_ip) = v4.or(v6).or(d.and_then(|d| d.primary_ip()).map(|c| IpAddr::V4(c.addr))) else {
             self.status = format!("{} non ha un indirizzo IP", self.net.device_name(dst));
             return;
         };
@@ -348,9 +484,18 @@ impl NptApp {
                     if ui.button("Salva con nome…").clicked() {
                         self.save(true);
                     }
-                    ui.separator();
-                    if ui.button("Esci").clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    ui.menu_button("Esempi", |ui| {
+                        for (name, json) in crate::EXAMPLES {
+                            if ui.button(*name).clicked() {
+                                self.load_example(name, json);
+                            }
+                        }
+                    });
+                    if !cfg!(target_arch = "wasm32") {
+                        ui.separator();
+                        if ui.button("Esci").clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                 });
                 ui.menu_button("Modifica", |ui| {
@@ -380,6 +525,10 @@ impl NptApp {
                     if ui.button("Zoom 100% / centra").clicked() {
                         self.zoom = 1.0;
                         self.pan = Vec2::ZERO;
+                    }
+                    ui.separator();
+                    if ui.button("Schermo intero      F11").clicked() {
+                        platform::toggle_fullscreen(ui.ctx());
                     }
                 });
                 ui.menu_button("Aiuto", |ui| {

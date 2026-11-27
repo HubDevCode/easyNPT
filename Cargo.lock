@@ -1912,12 +1912,16 @@ dependencies = [
 
 [[package]]
 name = "npt-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
+ "js-sys",
  "npt-core",
  "rfd",
  "serde_json",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "winit",
 ]
 
 [[package]]

@@ -936,17 +936,21 @@ fn wireless_clients_join_ap_and_get_dhcp() {
         p.start = Some(ip("192.168.10.100"));
         d.dhcp_pools.push(p);
     }
-    // Lo smartphone chiede da solo l'indirizzo appena si associa.
+    // Lo smartphone chiede da solo l'indirizzo appena si associa (insieme a un secondo telefono).
+    let phone2 = net.add_device(DeviceKind::Smartphone, [320.0, 120.0]);
     net.converge();
+    let ph2_ip = net.devices[&phone2].interfaces[0].ip.expect("DHCP");
+    assert!(!ph2_ip.addr.is_link_local(), "richieste contemporanee: {ph2_ip}");
     assert_eq!(net.devices[&phone].state.assoc, Some(ap));
     assert_eq!(net.devices[&far].state.assoc, None);
     let ph_ip = net.devices[&phone].interfaces[0].ip.expect("DHCP via Wi-Fi");
-    assert_eq!(ph_ip.addr, ip("192.168.10.100"));
+    assert!([ip("192.168.10.100"), ip("192.168.10.101")].contains(&ph_ip.addr));
+    assert_ne!(ph_ip.addr, ph2_ip.addr);
 
     // Il laptop usa la scheda Wi-Fi con IP statico.
     let wl = net.devices[&laptop].wireless_iface().unwrap();
     set_ip(&mut net, laptop, wl, "192.168.10.50/24");
-    net.ping(laptop, ip("192.168.10.100")).unwrap();
+    net.ping(laptop, ph_ip.addr).unwrap();
     net.run_until_idle(200);
     assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
     net.ping(laptop, ip("192.168.10.1")).unwrap();

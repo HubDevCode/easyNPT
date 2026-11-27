@@ -3,7 +3,7 @@
 use crate::app::{Mode, NptApp, Selection, Tool, ACCENT, LINK_DOWN, LINK_UP, SELECT};
 use crate::icons::{self, ICON_SIZE};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
-use npt_core::device::short_iface_name;
+use npt_core::device::{short_iface_name, WIFI_RANGE};
 use npt_core::sim::{CableKind, Note};
 use npt_core::{DeviceId, DeviceKind, Endpoint, LinkId};
 
@@ -32,8 +32,8 @@ impl NptApp {
                     }
                 }
                 for (title, kinds) in [
-                    ("Dispositivi di rete", &[DeviceKind::Router, DeviceKind::Switch, DeviceKind::Hub][..]),
-                    ("Dispositivi finali", &[DeviceKind::Pc, DeviceKind::Laptop, DeviceKind::Server][..]),
+                    ("Dispositivi di rete", &[DeviceKind::Router, DeviceKind::Switch, DeviceKind::Hub, DeviceKind::AccessPoint][..]),
+                    ("Dispositivi finali", &[DeviceKind::Pc, DeviceKind::Laptop, DeviceKind::Server, DeviceKind::Smartphone][..]),
                 ] {
                     ui.separator();
                     ui.label(RichText::new(title).strong());
@@ -90,16 +90,23 @@ impl NptApp {
         let origin = rect.min;
         let z = self.zoom;
 
-        // Zoom con Ctrl+rotella, centrato sul puntatore.
+        // Zoom con Ctrl+rotella o con due dita (touch), centrato sul puntatore.
         if bg.hovered() || ui.rect_contains_pointer(rect) {
-            let (scroll, ctrl, pointer) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.command, i.pointer.hover_pos()));
-            if ctrl && scroll != 0.0 {
-                if let Some(p) = pointer {
-                    let before = self.to_world(origin, p);
-                    self.zoom = (self.zoom * (1.0 + scroll * 0.0015)).clamp(0.3, 3.0);
-                    let after = self.to_screen(origin, before);
-                    self.pan += p - after;
-                }
+            let (scroll, ctrl, pointer, pinch) =
+                ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.command, i.pointer.hover_pos(), i.zoom_delta()));
+            let factor = if pinch != 1.0 {
+                pinch
+            } else if ctrl && scroll != 0.0 {
+                1.0 + scroll * 0.0015
+            } else {
+                1.0
+            };
+            if factor != 1.0 {
+                let p = pointer.unwrap_or(rect.center());
+                let before = self.to_world(origin, p);
+                self.zoom = (self.zoom * factor).clamp(0.3, 3.0);
+                let after = self.to_screen(origin, before);
+                self.pan += p - after;
             }
         }
 
@@ -147,6 +154,25 @@ impl NptApp {
             self.dirty = true;
         }
 
+        // Copertura e associazioni Wi-Fi.
+        for dev in self.net.devices.values() {
+            let c = self.to_screen(origin, dev.pos);
+            if dev.kind == DeviceKind::AccessPoint {
+                let selected = self.selection == Some(Selection::Device(dev.id));
+                let alpha = if selected { 40 } else { 14 };
+                painter.circle(
+                    c,
+                    WIFI_RANGE * z,
+                    Color32::from_rgba_unmultiplied(70, 150, 230, alpha),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(70, 150, 230, alpha * 3)),
+                );
+            }
+            if let Some(ap) = dev.state.assoc.and_then(|a| self.net.device(a)) {
+                let pa = self.to_screen(origin, ap.pos);
+                painter.extend(Shape::dashed_line(&[c, pa], Stroke::new(1.5 * z.sqrt(), Color32::from_rgb(70, 150, 230)), 4.0 * z, 4.0 * z));
+            }
+        }
+
         // Cavi.
         let mut link_segments: Vec<(LinkId, Pos2, Pos2)> = Vec::new();
         for link in self.net.links.values() {
@@ -155,12 +181,22 @@ impl NptApp {
             let pb = self.to_screen(origin, db.pos);
             link_segments.push((link.id, pa, pb));
             let selected = self.selection == Some(Selection::Link(link.id));
-            let color = if selected { SELECT } else { Color32::from_rgb(60, 60, 70) };
+            let base = match link.cable {
+                CableKind::Serial => SERIAL,
+                CableKind::Fiber => FIBER,
+                _ => Color32::from_rgb(60, 60, 70),
+            };
+            let color = if selected { SELECT } else { base };
             let stroke = Stroke::new(if selected { 3.5 } else { 2.0 } * z.sqrt(), color);
-            if link.cable == CableKind::CopperCross {
-                painter.extend(Shape::dashed_line(&[pa, pb], stroke, 8.0 * z, 5.0 * z));
-            } else {
-                painter.line_segment([pa, pb], stroke);
+            match link.cable {
+                CableKind::CopperCross => painter.extend(Shape::dashed_line(&[pa, pb], stroke, 8.0 * z, 5.0 * z)),
+                CableKind::Serial => {
+                    let stroke = Stroke::new(if selected { 3.5 } else { 2.5 } * z.sqrt(), color);
+                    painter.add(Shape::line(lightning(pa, pb, z), stroke));
+                }
+                _ => {
+                    painter.line_segment([pa, pb], stroke);
+                }
             }
             for (ep, from, to) in [(link.a, pa, pb), (link.b, pb, pa)] {
                 let dev = self.net.device(ep.device).unwrap();
@@ -195,12 +231,7 @@ impl NptApp {
                 let pa = self.to_screen(origin, a.pos);
                 let pb = self.to_screen(origin, b.pos);
                 let p = pa + (pb - pa) * self.sim_progress.clamp(0.0, 1.0);
-                let color = match f.frame.protocol() {
-                    "ARP" => Color32::from_rgb(240, 190, 30),
-                    "DHCP" => Color32::from_rgb(60, 170, 220),
-                    "DNS" => Color32::from_rgb(90, 190, 120),
-                    _ => Color32::from_rgb(150, 80, 200),
-                };
+                let color = crate::app::proto_color(f.frame.protocol());
                 let env = Rect::from_center_size(p, Vec2::new(22.0, 15.0) * z.max(0.7));
                 painter.rect_filled(env, 2.0, color);
                 painter.rect_stroke(env, 2.0, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Middle);
@@ -378,7 +409,10 @@ impl NptApp {
             },
             Tool::Cable => match self.cable_from {
                 None => {
-                    if self.net.device(id).unwrap().first_free_iface().is_none() {
+                    let d = self.net.device(id).unwrap();
+                    if d.kind == DeviceKind::Smartphone {
+                        self.status = "Lo smartphone si collega solo via Wi-Fi: mettilo vicino a un access point".into();
+                    } else if d.first_free_iface().is_none() {
                         self.status = format!("{} non ha porte libere", self.net.device_name(id));
                     } else {
                         self.cable_from = Some(id);
@@ -388,10 +422,11 @@ impl NptApp {
                 Some(a) if a == id => self.cable_from = None,
                 Some(a) => {
                     self.cable_from = None;
-                    let ia = self.net.device(a).unwrap().first_free_iface();
-                    let ib = self.net.device(id).unwrap().first_free_iface();
+                    let (da, db) = (self.net.device(a).unwrap(), self.net.device(id).unwrap());
+                    let ia = da.free_iface_for(db.kind);
+                    let ib = db.free_iface_for(da.kind);
                     match (ia, ib) {
-                        (Some(ia), Some(ib)) => self.port_dialog = Some(crate::app::PortDialog { a, b: id, ia, ib }),
+                        (Some(ia), Some(ib)) => self.port_dialog = Some(crate::app::PortDialog { a, b: id, ia, ib, cable: None }),
                         _ => self.status = format!("{} non ha porte libere", self.net.device_name(id)),
                     }
                 }
@@ -407,6 +442,39 @@ impl NptApp {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                let auto = self.net.auto_cable(Endpoint { device: dlg.a, iface: dlg.ia }, Endpoint { device: dlg.b, iface: dlg.ib });
+                ui.horizontal(|ui| {
+                    ui.label("Cavo:");
+                    let text = match dlg.cable {
+                        None => format!("Automatico ({})", auto.label()),
+                        Some(c) => c.label().to_string(),
+                    };
+                    let before = dlg.cable;
+                    egui::ComboBox::from_id_salt("cable-kind").selected_text(text).width(220.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut dlg.cable, None, format!("Automatico ({})", auto.label()));
+                        for c in CableKind::ALL {
+                            ui.selectable_value(&mut dlg.cable, Some(c), c.label());
+                        }
+                    });
+                    if dlg.cable != before {
+                        // Sceglie porte adatte al cavo: seriali per la dorsale, Gigabit per la fibra.
+                        for (dev_id, sel) in [(dlg.a, &mut dlg.ia), (dlg.b, &mut dlg.ib)] {
+                            let dev = self.net.device(dev_id).unwrap();
+                            let fits = |i: &npt_core::Interface| match dlg.cable {
+                                Some(CableKind::Serial) => i.is_serial(),
+                                Some(CableKind::Fiber) => i.is_gigabit(),
+                                Some(_) => !i.is_serial(),
+                                None => true,
+                            };
+                            if !fits(&dev.interfaces[*sel]) {
+                                if let Some((i, _)) = npt_core::device::free_ports(dev).into_iter().find(|(i, _)| fits(&dev.interfaces[*i])) {
+                                    *sel = i;
+                                }
+                            }
+                        }
+                    }
+                });
+                ui.add_space(4.0);
                 egui::Grid::new("ports").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     for (dev_id, sel) in [(dlg.a, &mut dlg.ia), (dlg.b, &mut dlg.ib)] {
                         let dev = self.net.device(dev_id).unwrap();
@@ -436,7 +504,7 @@ impl NptApp {
             Some(true) => {
                 let a = Endpoint { device: dlg.a, iface: dlg.ia };
                 let b = Endpoint { device: dlg.b, iface: dlg.ib };
-                match self.net.connect(a, b) {
+                match self.net.connect_with(a, b, dlg.cable) {
                     Ok(_) => {
                         self.status = format!("Collegato {} ↔ {}", self.net.endpoint_label(a), self.net.endpoint_label(b));
                         self.dirty = true;
@@ -449,6 +517,23 @@ impl NptApp {
             None => {}
         }
     }
+}
+
+const SERIAL: Color32 = Color32::from_rgb(215, 30, 30);
+const FIBER: Color32 = Color32::from_rgb(245, 130, 20);
+
+/// Percorso del cavo seriale: una linea con un fulmine a zig-zag al centro.
+fn lightning(a: Pos2, b: Pos2, z: f32) -> Vec<Pos2> {
+    let len = (b - a).length();
+    if len < 1.0 {
+        return vec![a, b];
+    }
+    let dir = (b - a) / len;
+    let perp = Vec2::new(-dir.y, dir.x);
+    let m = a + (b - a) * 0.5;
+    let h = (14.0 * z).min(len * 0.18);
+    let w = 9.0 * z;
+    vec![a, m - dir * h, m + perp * w + dir * h * 0.25, m - perp * w - dir * h * 0.25, m + dir * h, b]
 }
 
 fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {

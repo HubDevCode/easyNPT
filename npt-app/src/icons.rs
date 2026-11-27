@@ -16,7 +16,24 @@ pub fn kind_color(kind: DeviceKind) -> Color32 {
         DeviceKind::Hub => Color32::from_rgb(180, 170, 140),
         DeviceKind::Switch => Color32::from_rgb(40, 150, 140),
         DeviceKind::Router => Color32::from_rgb(55, 110, 190),
+        DeviceKind::AccessPoint => Color32::from_rgb(230, 235, 240),
+        DeviceKind::Smartphone => Color32::from_rgb(50, 56, 66),
     }
+}
+
+/// Tre archi concentrici: il simbolo del segnale Wi-Fi.
+pub fn draw_waves(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    for i in 1..=3 {
+        let r = (4.0 + i as f32 * 4.5) * s;
+        let pts: Vec<Pos2> = (0..=12)
+            .map(|k| {
+                let a = (-135.0 + k as f32 * 7.5_f32).to_radians();
+                c + Vec2::new(a.cos(), a.sin()) * r
+            })
+            .collect();
+        p.add(PathShape::line(pts, Stroke::new(1.8 * s, color)));
+    }
+    p.circle_filled(c, 1.8 * s, color);
 }
 
 /// Disegna l'icona centrata in `c`, scalata di `s` (1.0 = dimensione normale).
@@ -46,6 +63,28 @@ pub fn draw_device(p: &Painter, c: Pos2, kind: DeviceKind, s: f32) {
                 Pos2::new(c.x - 25.0 * s, y1),
             ];
             p.add(PathShape::convex_polygon(base, BODY, stroke));
+            draw_waves(p, c + Vec2::new(22.0, -14.0) * s, 0.55 * s, Color32::from_rgb(40, 120, 220));
+        }
+        DeviceKind::Smartphone => {
+            let body = r(22.0, 40.0, 0.0, 0.0);
+            p.rect_filled(body, 4.0 * s, kind_color(kind));
+            p.rect_stroke(body, 4.0 * s, stroke, StrokeKind::Middle);
+            p.rect_filled(r(17.0, 29.0, 0.0, -1.5), 1.5 * s, SCREEN);
+            p.circle_filled(c + Vec2::new(0.0, 16.0) * s, 1.6 * s, BODY);
+            draw_waves(p, c + Vec2::new(19.0, -12.0) * s, 0.55 * s, Color32::from_rgb(40, 120, 220));
+        }
+        DeviceKind::AccessPoint => {
+            let body = r(46.0, 14.0, 0.0, 8.0);
+            p.rect_filled(body, 4.0 * s, kind_color(kind));
+            p.rect_stroke(body, 4.0 * s, stroke, StrokeKind::Middle);
+            for dx in [-14.0, 14.0] {
+                let base = c + Vec2::new(dx, 1.0) * s;
+                p.line_segment([base, base + Vec2::new(dx * 0.25, -16.0) * s], Stroke::new(2.5 * s, OUTLINE));
+            }
+            for i in 0..3 {
+                p.circle_filled(c + Vec2::new(-10.0 + i as f32 * 7.0, 8.0) * s, 1.6 * s, Color32::from_rgb(80, 200, 120));
+            }
+            draw_waves(p, c + Vec2::new(0.0, -4.0) * s, 0.75 * s, Color32::from_rgb(40, 120, 220));
         }
         DeviceKind::Server => {
             let body = r(28.0, 40.0, 0.0, 0.0);

@@ -1,0 +1,855 @@
+{
+  "format": "netpacket",
+  "version": 2,
+  "network": {
+    "devices": {
+      "0": {
+        "id": 0,
+        "kind": "Router",
+        "name": "Router0",
+        "pos": [
+          200.0,
+          160.0
+        ],
+        "interfaces": [
+          {
+            "name": "GigabitEthernet0/0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              1
+            ],
+            "ip": {
+              "addr": "192.168.1.1",
+              "prefix": 24
+            },
+            "enabled": true,
+            "link": 2,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              2
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              3
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "Serial0/0/0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              4
+            ],
+            "ip": {
+              "addr": "10.0.0.1",
+              "prefix": 30
+            },
+            "enabled": true,
+            "link": 0,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "Serial0/0/1",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              5
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          }
+        ],
+        "gateway": null,
+        "dns_server": null,
+        "static_routes": [],
+        "vlans": {},
+        "enable_secret": null,
+        "banner": null,
+        "dhcp_pools": [],
+        "dhcp_excluded": [],
+        "dhcp_leases": [],
+        "services": {
+          "dhcp": false,
+          "dns": false
+        },
+        "dns_records": [],
+        "rip": {
+          "version": 2,
+          "networks": [
+            "192.168.1.0",
+            "10.0.0.0"
+          ],
+          "passive": [],
+          "auto_summary": false,
+          "redistribute_static": false,
+          "default_originate": false
+        },
+        "acls": {},
+        "nat": {
+          "statics": [],
+          "pools": [],
+          "rules": []
+        },
+        "ipv6_routing": false,
+        "ipv6_routes": [],
+        "ipv6_gateway": null,
+        "wifi": {
+          "ssid": "Default",
+          "security": "Open",
+          "key": "",
+          "channel": 6
+        }
+      },
+      "1": {
+        "id": 1,
+        "kind": "Router",
+        "name": "Router1",
+        "pos": [
+          480.0,
+          80.0
+        ],
+        "interfaces": [
+          {
+            "name": "GigabitEthernet0/0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              6
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              7
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              8
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "Serial0/0/0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              9
+            ],
+            "ip": {
+              "addr": "10.0.0.2",
+              "prefix": 30
+            },
+            "enabled": true,
+            "link": 0,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "Serial0/0/1",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              10
+            ],
+            "ip": {
+              "addr": "10.0.0.5",
+              "prefix": 30
+            },
+            "enabled": true,
+            "link": 1,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          }
+        ],
+        "gateway": null,
+        "dns_server": null,
+        "static_routes": [],
+        "vlans": {},
+        "enable_secret": null,
+        "banner": null,
+        "dhcp_pools": [],
+        "dhcp_excluded": [],
+        "dhcp_leases": [],
+        "services": {
+          "dhcp": false,
+          "dns": false
+        },
+        "dns_records": [],
+        "rip": {
+          "version": 2,
+          "networks": [
+            "10.0.0.0"
+          ],
+          "passive": [],
+          "auto_summary": false,
+          "redistribute_static": false,
+          "default_originate": false
+        },
+        "acls": {},
+        "nat": {
+          "statics": [],
+          "pools": [],
+          "rules": []
+        },
+        "ipv6_routing": false,
+        "ipv6_routes": [],
+        "ipv6_gateway": null,
+        "wifi": {
+          "ssid": "Default",
+          "security": "Open",
+          "key": "",
+          "channel": 6
+        }
+      },
+      "2": {
+        "id": 2,
+        "kind": "Router",
+        "name": "Router2",
+        "pos": [
+          760.0,
+          160.0
+        ],
+        "interfaces": [
+          {
+            "name": "GigabitEthernet0/0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              11
+            ],
+            "ip": {
+              "addr": "192.168.3.1",
+              "prefix": 24
+            },
+            "enabled": true,
+            "link": 3,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              12
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              13
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "Serial0/0/0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              14
+            ],
+            "ip": {
+              "addr": "10.0.0.6",
+              "prefix": 30
+            },
+            "enabled": true,
+            "link": 1,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          },
+          {
+            "name": "Serial0/0/1",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              15
+            ],
+            "ip": null,
+            "enabled": false,
+            "link": null,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          }
+        ],
+        "gateway": null,
+        "dns_server": null,
+        "static_routes": [],
+        "vlans": {},
+        "enable_secret": null,
+        "banner": null,
+        "dhcp_pools": [],
+        "dhcp_excluded": [],
+        "dhcp_leases": [],
+        "services": {
+          "dhcp": false,
+          "dns": false
+        },
+        "dns_records": [],
+        "rip": {
+          "version": 2,
+          "networks": [
+            "10.0.0.0",
+            "192.168.3.0"
+          ],
+          "passive": [],
+          "auto_summary": false,
+          "redistribute_static": false,
+          "default_originate": false
+        },
+        "acls": {},
+        "nat": {
+          "statics": [],
+          "pools": [],
+          "rules": []
+        },
+        "ipv6_routing": false,
+        "ipv6_routes": [],
+        "ipv6_gateway": null,
+        "wifi": {
+          "ssid": "Default",
+          "security": "Open",
+          "key": "",
+          "channel": 6
+        }
+      },
+      "3": {
+        "id": 3,
+        "kind": "Pc",
+        "name": "PC0",
+        "pos": [
+          200.0,
+          380.0
+        ],
+        "interfaces": [
+          {
+            "name": "FastEthernet0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              16
+            ],
+            "ip": {
+              "addr": "192.168.1.10",
+              "prefix": 24
+            },
+            "enabled": true,
+            "link": 2,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          }
+        ],
+        "gateway": "192.168.1.1",
+        "dns_server": null,
+        "static_routes": [],
+        "vlans": {},
+        "enable_secret": null,
+        "banner": null,
+        "dhcp_pools": [],
+        "dhcp_excluded": [],
+        "dhcp_leases": [],
+        "services": {
+          "dhcp": false,
+          "dns": false
+        },
+        "dns_records": [],
+        "rip": null,
+        "acls": {},
+        "nat": {
+          "statics": [],
+          "pools": [],
+          "rules": []
+        },
+        "ipv6_routing": false,
+        "ipv6_routes": [],
+        "ipv6_gateway": null,
+        "wifi": {
+          "ssid": "Default",
+          "security": "Open",
+          "key": "",
+          "channel": 6
+        }
+      },
+      "4": {
+        "id": 4,
+        "kind": "Pc",
+        "name": "PC1",
+        "pos": [
+          760.0,
+          380.0
+        ],
+        "interfaces": [
+          {
+            "name": "FastEthernet0",
+            "mac": [
+              2,
+              78,
+              0,
+              0,
+              0,
+              17
+            ],
+            "ip": {
+              "addr": "192.168.3.10",
+              "prefix": 24
+            },
+            "enabled": true,
+            "link": 3,
+            "kind": "Physical",
+            "switchport": {
+              "mode": "Access",
+              "access_vlan": 1,
+              "native_vlan": 1,
+              "allowed": null
+            },
+            "description": "",
+            "dhcp_client": false,
+            "helper": null,
+            "ipv6": [],
+            "ipv6_enabled": false,
+            "ipv6_autoconfig": false,
+            "ipv6_ll": null,
+            "acl_in": null,
+            "acl_out": null,
+            "nat": "None"
+          }
+        ],
+        "gateway": "192.168.3.1",
+        "dns_server": null,
+        "static_routes": [],
+        "vlans": {},
+        "enable_secret": null,
+        "banner": null,
+        "dhcp_pools": [],
+        "dhcp_excluded": [],
+        "dhcp_leases": [],
+        "services": {
+          "dhcp": false,
+          "dns": false
+        },
+        "dns_records": [],
+        "rip": null,
+        "acls": {},
+        "nat": {
+          "statics": [],
+          "pools": [],
+          "rules": []
+        },
+        "ipv6_routing": false,
+        "ipv6_routes": [],
+        "ipv6_gateway": null,
+        "wifi": {
+          "ssid": "Default",
+          "security": "Open",
+          "key": "",
+          "channel": 6
+        }
+      }
+    },
+    "links": {
+      "0": {
+        "id": 0,
+        "a": {
+          "device": 0,
+          "iface": 3
+        },
+        "b": {
+          "device": 1,
+          "iface": 3
+        },
+        "cable": "Serial"
+      },
+      "1": {
+        "id": 1,
+        "a": {
+          "device": 1,
+          "iface": 4
+        },
+        "b": {
+          "device": 2,
+          "iface": 3
+        },
+        "cable": "Serial"
+      },
+      "2": {
+        "id": 2,
+        "a": {
+          "device": 3,
+          "iface": 0
+        },
+        "b": {
+          "device": 0,
+          "iface": 0
+        },
+        "cable": "CopperCross"
+      },
+      "3": {
+        "id": 3,
+        "a": {
+          "device": 4,
+          "iface": 0
+        },
+        "b": {
+          "device": 2,
+          "iface": 0
+        },
+        "cable": "CopperCross"
+      }
+    },
+    "notes": [
+      {
+        "pos": [
+          380.0,
+          300.0
+        ],
+        "text": "Le dorsali tra router sono cavi seriali (rossi).\nI router imparano le reti con RIP v2:\nprova 'show ip route' sulla CLI di Router0."
+      }
+    ],
+    "next_device_id": 5,
+    "next_link_id": 4,
+    "next_mac": 17
+  }
+}

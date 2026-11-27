@@ -4,8 +4,9 @@ use crate::app::{Mode, NptApp, LINK_DOWN, LINK_UP};
 use eframe::egui::{self, Color32, FontId, RichText, Vec2};
 use npt_core::addr::{default_prefix_for, mask_to_prefix};
 use npt_core::cli::{CliMode, CliSession};
-use npt_core::device::{format_vlan_list, short_iface_name, DhcpPool, IfaceKind, PortMode};
-use npt_core::hostcmd::{run_host_command, HOST_PROMPT};
+use npt_core::device::{format_vlan_list, short_iface_name, DhcpPool, IfaceKind, PortMode, RouteKind, WifiSecurity};
+use npt_core::hostcmd::{main_nic, run_host_command, HOST_PROMPT};
+use npt_core::nat::{NatSide, NatTarget};
 use npt_core::sim::{validate_host_ip, REALTIME_MAX_TICKS};
 use npt_core::{DeviceId, DeviceKind, Endpoint, Ipv4Cidr, Network};
 use std::net::Ipv4Addr;
@@ -22,6 +23,9 @@ pub enum WinTab {
 pub enum Section {
     Global,
     Routing,
+    Rip,
+    Security,
+    Wireless,
     Vlans,
     Iface(usize),
 }
@@ -69,6 +73,25 @@ pub struct DevWin {
     vlan_id: String,
     vlan_name: String,
     ipc_dhcp: bool,
+    /// Scheda configurata in Desktop → Configurazione IP.
+    nic: usize,
+    if_ipv6: String,
+    if_acl_in: String,
+    if_acl_out: String,
+    if_nat: NatSide,
+    ipv6_auto: bool,
+    ipv6_gw: String,
+    rip_net: String,
+    wifi_ssid: String,
+    wifi_key: String,
+    wifi_sec: WifiSecurity,
+    wifi_channel: String,
+    acl_name: String,
+    acl_rule: String,
+    nat_local: String,
+    nat_global: String,
+    pat_acl: String,
+    pat_iface: String,
     // Servizi del server
     pool_sel: Option<usize>,
     pool_name: String,
@@ -120,6 +143,24 @@ impl DevWin {
             vlan_id: String::new(),
             vlan_name: String::new(),
             ipc_dhcp: false,
+            nic: main_nic(net, id),
+            if_ipv6: String::new(),
+            if_acl_in: String::new(),
+            if_acl_out: String::new(),
+            if_nat: NatSide::None,
+            ipv6_auto: false,
+            ipv6_gw: String::new(),
+            rip_net: String::new(),
+            wifi_ssid: String::new(),
+            wifi_key: String::new(),
+            wifi_sec: WifiSecurity::Open,
+            wifi_channel: String::new(),
+            acl_name: "1".into(),
+            acl_rule: "permit 192.168.1.0 0.0.0.255".into(),
+            nat_local: String::new(),
+            nat_global: String::new(),
+            pat_acl: "1".into(),
+            pat_iface: String::new(),
             pool_sel: None,
             pool_name: "serverPool".into(),
             pool_gw: String::new(),
@@ -140,9 +181,14 @@ impl DevWin {
         self.hostname = d.name.clone();
         self.gateway = d.gateway.map(|g| g.to_string()).unwrap_or_default();
         self.dns = d.dns_server.map(|g| g.to_string()).unwrap_or_default();
+        self.ipv6_gw = d.ipv6_gateway.map(|g| g.to_string()).unwrap_or_default();
+        self.wifi_ssid = d.wifi.ssid.clone();
+        self.wifi_key = d.wifi.key.clone();
+        self.wifi_sec = d.wifi.security;
+        self.wifi_channel = d.wifi.channel.to_string();
         let i = match self.section {
             Section::Iface(i) if i < d.interfaces.len() => i,
-            _ if d.kind.is_host() => 0,
+            _ if d.kind.is_host() => self.nic.min(d.interfaces.len().saturating_sub(1)),
             _ => usize::MAX,
         };
         if let Some(ifc) = d.interfaces.get(i) {
@@ -154,6 +200,11 @@ impl DevWin {
             self.if_native = ifc.switchport.native_vlan.to_string();
             self.if_allowed = ifc.switchport.allowed.as_ref().map(|a| format_vlan_list(a)).unwrap_or_else(|| "all".into());
             self.ipc_dhcp = ifc.dhcp_client;
+            self.if_ipv6 = ifc.ipv6.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
+            self.ipv6_auto = ifc.ipv6_autoconfig;
+            self.if_acl_in = ifc.acl_in.clone().unwrap_or_default();
+            self.if_acl_out = ifc.acl_out.clone().unwrap_or_default();
+            self.if_nat = ifc.nat;
         }
         self.loaded = Some(self.section);
     }
@@ -273,6 +324,11 @@ impl NptApp {
                     ui.selectable_value(&mut w.section, Section::Global, "Impostazioni");
                     if d.kind.is_router() {
                         ui.selectable_value(&mut w.section, Section::Routing, "Routing statico");
+                        ui.selectable_value(&mut w.section, Section::Rip, "RIP");
+                        ui.selectable_value(&mut w.section, Section::Security, "ACL e NAT");
+                    }
+                    if d.kind == DeviceKind::AccessPoint || d.kind.is_wifi_client() {
+                        ui.selectable_value(&mut w.section, Section::Wireless, "Wi-Fi");
                     }
                     if d.kind == DeviceKind::Switch {
                         ui.selectable_value(&mut w.section, Section::Vlans, "Database VLAN");
@@ -296,6 +352,9 @@ impl NptApp {
                     match w.section {
                         Section::Global => self.cfg_global(ui, id, w),
                         Section::Routing => self.cfg_routing(ui, id, w),
+                        Section::Rip => self.cfg_rip(ui, id, w),
+                        Section::Security => self.cfg_security(ui, id, w),
+                        Section::Wireless => self.cfg_wireless(ui, id, w),
                         Section::Vlans => self.cfg_vlans(ui, id, w),
                         Section::Iface(i) if i < d.interfaces.len() => self.cfg_iface(ui, id, i, w),
                         _ => w.section = Section::Global,
@@ -415,6 +474,289 @@ impl NptApp {
         }
     }
 
+    fn cfg_rip(&mut self, ui: &mut egui::Ui, id: DeviceId, w: &mut DevWin) {
+        ui.label(RichText::new("RIP — routing dinamico").strong().size(15.0));
+        ui.label(RichText::new("I router si scambiano le reti che conoscono; ogni router attraversato conta 1 hop (massimo 15).").small().weak());
+        let rip = self.net.devices[&id].rip.clone();
+        let mut on = rip.is_some();
+        if ui.checkbox(&mut on, "RIP attivo (router rip)").changed() {
+            let cmds = if on { vec!["router rip".to_string(), "version 2".into(), "no auto-summary".into(), "exit".into()] } else { vec!["no router rip".to_string()] };
+            w.run_ios(&mut self.net, id, &cmds);
+            self.dirty = true;
+        }
+        let Some(rip) = rip else { return };
+        ui.horizontal(|ui| {
+            ui.label("Versione:");
+            for (v, label) in [(Some(2u8), "2"), (Some(1), "1"), (None, "predefinita")] {
+                if ui.radio(rip.version == v, label).clicked() {
+                    let c = match v {
+                        Some(n) => format!("version {n}"),
+                        None => "no version".into(),
+                    };
+                    w.run_ios(&mut self.net, id, &["router rip".into(), c, "exit".into()]);
+                    self.dirty = true;
+                }
+            }
+        });
+        let mut auto = rip.auto_summary;
+        if ui.checkbox(&mut auto, "Auto-summary (riassume ai confini delle reti classful)").changed() {
+            let c = if auto { "auto-summary" } else { "no auto-summary" };
+            w.run_ios(&mut self.net, id, &["router rip".into(), c.into(), "exit".into()]);
+            self.dirty = true;
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("Reti annunciate (network)").strong());
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut w.rip_net).hint_text("es. 192.168.1.0").desired_width(140.0));
+            if ui.button("➕ Aggiungi").clicked() {
+                let c = format!("network {}", w.rip_net.trim());
+                if w.run_ios(&mut self.net, id, &["router rip".into(), c, "exit".into()]) {
+                    w.rip_net.clear();
+                    self.dirty = true;
+                }
+            }
+        });
+        // Suggerimenti: le reti delle interfacce del router.
+        let d = self.net.devices[&id].clone();
+        let mut suggest: Vec<std::net::Ipv4Addr> =
+            d.interfaces.iter().filter_map(|i| i.ip).map(|c| npt_core::addr::classful_network(c.addr).addr).collect();
+        suggest.sort();
+        suggest.dedup();
+        suggest.retain(|n| !rip.networks.contains(n));
+        if !suggest.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Reti delle interfacce:").small());
+                for n in suggest {
+                    if ui.small_button(format!("+ {n}")).clicked() {
+                        w.run_ios(&mut self.net, id, &["router rip".into(), format!("network {n}"), "exit".into()]);
+                        self.dirty = true;
+                    }
+                }
+            });
+        }
+        for n in &rip.networks {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(n.to_string()).monospace());
+                if ui.small_button("Rimuovi").clicked() {
+                    w.run_ios(&mut self.net, id, &["router rip".into(), format!("no network {n}"), "exit".into()]);
+                    self.dirty = true;
+                }
+            });
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("Rotte imparate con RIP").strong());
+        let learned: Vec<_> = d.routing_table().into_iter().filter(|r| r.kind == RouteKind::Rip).collect();
+        if learned.is_empty() {
+            ui.label("nessuna (configura RIP anche sui router vicini)");
+        }
+        for r in learned {
+            let ifn = short_iface_name(&d.interfaces[r.iface].name);
+            ui.label(RichText::new(format!("R {} [120/{}] via {}, {ifn}", r.network, r.metric, r.next_hop.unwrap())).monospace());
+        }
+    }
+
+    fn cfg_security(&mut self, ui: &mut egui::Ui, id: DeviceId, w: &mut DevWin) {
+        let d = self.net.devices[&id].clone();
+        ui.label(RichText::new("Access Control List").strong().size(15.0));
+        ui.label(
+            RichText::new("Numero 1-99: standard (solo origine). 100-199: estesa (protocollo, origine, destinazione, porta). Oppure un nome.")
+                .small()
+                .weak(),
+        );
+        ui.horizontal(|ui| {
+            ui.label("ACL:");
+            ui.add(egui::TextEdit::singleline(&mut w.acl_name).desired_width(70.0));
+            ui.label("Regola:");
+            ui.add(egui::TextEdit::singleline(&mut w.acl_rule).hint_text("deny icmp any host 10.0.0.1 echo").desired_width(260.0));
+        });
+        ui.horizontal(|ui| {
+            if ui.button("➕ Aggiungi regola").clicked() {
+                let name = w.acl_name.trim().to_string();
+                let rule = w.acl_rule.trim().to_string();
+                let cmds = match npt_core::acl::numbered_kind(&name) {
+                    Some(_) => vec![format!("access-list {name} {rule}")],
+                    None => {
+                        let ext = d.acls.get(&name).map(|a| a.extended).unwrap_or_else(|| {
+                            matches!(rule.split_whitespace().nth(1).map(|x| x.to_ascii_lowercase()).as_deref(), Some("ip" | "icmp" | "udp" | "tcp"))
+                        });
+                        vec![format!("ip access-list {} {name}", if ext { "extended" } else { "standard" }), rule, "exit".into()]
+                    }
+                };
+                if w.run_ios(&mut self.net, id, &cmds) {
+                    self.dirty = true;
+                }
+            }
+            ui.label(RichText::new("es. permit 192.168.1.0 0.0.0.255 · deny udp any any eq domain · permit ip any any").small().weak());
+        });
+        for (name, acl) in &d.acls {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} {name}", if acl.extended { "Estesa" } else { "Standard" })).strong());
+                if ui.small_button("Elimina ACL").clicked() {
+                    let c = if npt_core::acl::numbered_kind(name).is_some() {
+                        format!("no access-list {name}")
+                    } else {
+                        format!("no ip access-list {} {name}", if acl.extended { "extended" } else { "standard" })
+                    };
+                    w.run_ios(&mut self.net, id, &[c]);
+                    self.dirty = true;
+                }
+            });
+            for (i, r) in acl.rules.iter().enumerate() {
+                let hits = d.state.acl_hits.get(&(name.clone(), i)).copied().unwrap_or(0);
+                ui.label(RichText::new(format!("  {:>3} {}   ({hits} corrispondenze)", (i + 1) * 10, r.text(acl.extended))).monospace().size(11.5));
+            }
+            ui.label(RichText::new("  (deny any implicito)").monospace().size(11.5).weak());
+        }
+        let used: Vec<String> = d
+            .interfaces
+            .iter()
+            .flat_map(|i| {
+                let mut v = vec![];
+                if let Some(a) = &i.acl_in {
+                    v.push(format!("{} in su {}", a, short_iface_name(&i.name)));
+                }
+                if let Some(a) = &i.acl_out {
+                    v.push(format!("{} out su {}", a, short_iface_name(&i.name)));
+                }
+                v
+            })
+            .collect();
+        ui.label(RichText::new(if used.is_empty() {
+            "Nessuna ACL applicata: assegnala nella pagina dell'interfaccia (ACL in/out).".to_string()
+        } else {
+            format!("Applicate: {}", used.join(" · "))
+        }).small());
+
+        ui.separator();
+        ui.label(RichText::new("NAT / PAT").strong().size(15.0));
+        ui.label(RichText::new("Segna le interfacce come NAT inside (rete privata) e outside (verso Internet) nella loro pagina.").small().weak());
+        ui.horizontal(|ui| {
+            ui.label("Statico: locale");
+            ui.add(egui::TextEdit::singleline(&mut w.nat_local).hint_text("192.168.1.10").desired_width(110.0));
+            ui.label("globale");
+            ui.add(egui::TextEdit::singleline(&mut w.nat_global).hint_text("200.0.0.10").desired_width(110.0));
+            if ui.button("➕").clicked() {
+                let c = format!("ip nat inside source static {} {}", w.nat_local.trim(), w.nat_global.trim());
+                if w.run_ios(&mut self.net, id, &[c]) {
+                    self.dirty = true;
+                }
+            }
+        });
+        let outside: Vec<String> = d.interfaces.iter().filter(|i| i.ip.is_some()).map(|i| i.name.clone()).collect();
+        if w.pat_iface.is_empty() {
+            w.pat_iface = d.interfaces.iter().find(|i| i.nat == NatSide::Outside).or(d.interfaces.iter().find(|i| i.ip.is_some())).map(|i| i.name.clone()).unwrap_or_default();
+        }
+        ui.horizontal(|ui| {
+            ui.label("PAT (overload): ACL");
+            ui.add(egui::TextEdit::singleline(&mut w.pat_acl).desired_width(50.0));
+            ui.label("sull'IP di");
+            egui::ComboBox::from_id_salt(("pat-if", id)).selected_text(short_iface_name(&w.pat_iface)).show_ui(ui, |ui| {
+                for n in &outside {
+                    ui.selectable_value(&mut w.pat_iface, n.clone(), short_iface_name(n));
+                }
+            });
+            if ui.button("➕").clicked() {
+                let c = format!("ip nat inside source list {} interface {} overload", w.pat_acl.trim(), w.pat_iface);
+                if w.run_ios(&mut self.net, id, &[c]) {
+                    self.dirty = true;
+                }
+            }
+        });
+        for st in &d.nat.statics {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("statico {} ↔ {}", st.local, st.global)).monospace());
+                if ui.small_button("Rimuovi").clicked() {
+                    w.run_ios(&mut self.net, id, &[format!("no ip nat inside source static {} {}", st.local, st.global)]);
+                    self.dirty = true;
+                }
+            });
+        }
+        for r in &d.nat.rules {
+            let t = match &r.target {
+                NatTarget::Pool(p) => format!("pool {p}"),
+                NatTarget::Interface(i) => format!("interfaccia {}", short_iface_name(i)),
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("ACL {} → {t}{}", r.acl, if r.overload { " (overload)" } else { "" })).monospace());
+                if ui.small_button("Rimuovi").clicked() {
+                    w.run_ios(&mut self.net, id, &[format!("no ip nat inside source list {}", r.acl)]);
+                    self.dirty = true;
+                }
+            });
+        }
+        if !d.state.nat_table.is_empty() {
+            ui.label(RichText::new("Traduzioni attive").strong());
+            for e in &d.state.nat_table {
+                let pro = if e.proto == 1 { "icmp" } else { "udp" };
+                ui.label(RichText::new(format!("{pro} {}:{} → {}:{}", e.local, e.local_port, e.global, e.global_port)).monospace().size(11.5));
+            }
+        }
+    }
+
+    fn cfg_wireless(&mut self, ui: &mut egui::Ui, id: DeviceId, w: &mut DevWin) {
+        let d = self.net.devices[&id].clone();
+        let is_ap = d.kind == DeviceKind::AccessPoint;
+        ui.label(RichText::new(if is_ap { "Wi-Fi — rete offerta" } else { "Wi-Fi — rete a cui collegarsi" }).strong().size(15.0));
+        egui::Grid::new(("wifi", id)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label("SSID:");
+            ui.text_edit_singleline(&mut w.wifi_ssid);
+            ui.end_row();
+            ui.label("Sicurezza:");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut w.wifi_sec, WifiSecurity::Open, "Aperta");
+                ui.radio_value(&mut w.wifi_sec, WifiSecurity::Wpa2Psk, "WPA2-PSK");
+            });
+            ui.end_row();
+            if w.wifi_sec == WifiSecurity::Wpa2Psk {
+                ui.label("Password:");
+                ui.add(egui::TextEdit::singleline(&mut w.wifi_key).hint_text("almeno 8 caratteri"));
+                ui.end_row();
+            }
+            if is_ap {
+                ui.label("Canale:");
+                ui.add(egui::TextEdit::singleline(&mut w.wifi_channel).desired_width(40.0));
+                ui.end_row();
+            }
+        });
+        if ui.button("✔ Applica").clicked() {
+            let res = (|| -> Result<(), String> {
+                let ssid = w.wifi_ssid.trim();
+                if ssid.is_empty() || ssid.len() > 32 {
+                    return Err("l'SSID deve avere da 1 a 32 caratteri".into());
+                }
+                if w.wifi_sec == WifiSecurity::Wpa2Psk && w.wifi_key.len() < 8 {
+                    return Err("la password WPA2 deve avere almeno 8 caratteri".into());
+                }
+                let ch: u8 = w.wifi_channel.trim().parse().ok().filter(|c| (1..=13).contains(c)).ok_or("canale non valido (1-13)")?;
+                let dev = self.net.device_mut(id).unwrap();
+                dev.wifi.ssid = ssid.to_string();
+                dev.wifi.security = w.wifi_sec;
+                dev.wifi.key = w.wifi_key.clone();
+                dev.wifi.channel = ch;
+                Ok(())
+            })();
+            w.message = Some(match res {
+                Ok(()) => (true, "Configurazione applicata".into()),
+                Err(e) => (false, e),
+            });
+            self.dirty = true;
+        }
+        ui.add_space(6.0);
+        if is_ap {
+            let clients = self.net.ap_clients(id);
+            ui.label(format!("Client associati: {}", clients.len()));
+            for c in clients {
+                ui.label(format!("  📱 {}", self.net.device_name(c)));
+            }
+            ui.label(RichText::new("Il cerchio azzurro intorno all'access point è l'area coperta dal segnale.").small().weak());
+        } else {
+            match d.state.assoc {
+                Some(ap) => ui.colored_label(LINK_UP, format!("Connesso a {}", self.net.device_name(ap))),
+                None => ui.colored_label(LINK_DOWN, "Non connesso: avvicinalo a un access point con lo stesso SSID e la stessa password"),
+            };
+        }
+    }
+
     fn cfg_vlans(&mut self, ui: &mut egui::Ui, id: DeviceId, w: &mut DevWin) {
         ui.label(RichText::new("Database VLAN").strong().size(15.0));
         ui.horizontal(|ui| {
@@ -509,7 +851,38 @@ impl NptApp {
                 ui.label(if vlan == 0 { "non impostata: usa la CLI 'encapsulation dot1Q N'".into() } else { vlan.to_string() });
                 ui.end_row();
             }
+            if l3 && d.kind.has_cli() {
+                ui.label("Indirizzi IPv6:");
+                ui.add(egui::TextEdit::singleline(&mut w.if_ipv6).hint_text("es. 2001:db8:1::1/64 (separati da virgola)"));
+                ui.end_row();
+                ui.label("Link-local IPv6:");
+                ui.label(RichText::new(ifc.link_local6().to_string()).monospace());
+                ui.end_row();
+            }
+            if d.kind.is_router() {
+                let acls: Vec<String> = d.acls.keys().cloned().collect();
+                for (label, val, salt) in [("ACL in ingresso:", &mut w.if_acl_in, "aclin"), ("ACL in uscita:", &mut w.if_acl_out, "aclout")] {
+                    ui.label(label);
+                    egui::ComboBox::from_id_salt((salt, id, i)).selected_text(if val.is_empty() { "nessuna".to_string() } else { val.clone() }).show_ui(ui, |ui| {
+                        ui.selectable_value(val, String::new(), "nessuna");
+                        for a in &acls {
+                            ui.selectable_value(val, a.clone(), a);
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label("NAT:");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut w.if_nat, NatSide::None, "no");
+                    ui.radio_value(&mut w.if_nat, NatSide::Inside, "inside");
+                    ui.radio_value(&mut w.if_nat, NatSide::Outside, "outside");
+                });
+                ui.end_row();
+            }
         });
+        if ifc.is_serial() {
+            ui.label(RichText::new("Porta seriale WAN: collegala a un altro router con il cavo seriale (rosso). Nessun ARP: il vicino è uno solo.").small().weak());
+        }
         if d.kind.is_l2() && ifc.is_physical() && d.kind == DeviceKind::Switch {
             ui.add_space(4.0);
             let mut trunk = ifc.switchport.mode == PortMode::Trunk;
@@ -567,6 +940,28 @@ impl NptApp {
                     } else {
                         format!("ip helper-address {}", w.if_helper.trim())
                     });
+                    for (val, dir, cur) in [(&w.if_acl_in, "in", &ifc.acl_in), (&w.if_acl_out, "out", &ifc.acl_out)] {
+                        match (val.trim(), cur) {
+                            ("", Some(c)) => cmds.push(format!("no ip access-group {c} {dir}")),
+                            ("", None) => {}
+                            (v, _) => cmds.push(format!("ip access-group {v} {dir}")),
+                        }
+                    }
+                    cmds.push(match w.if_nat {
+                        NatSide::None => "no ip nat inside".into(),
+                        NatSide::Inside => "ip nat inside".into(),
+                        NatSide::Outside => "ip nat outside".into(),
+                    });
+                }
+                if l3 {
+                    let wanted: Vec<String> = w.if_ipv6.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                    let current: Vec<String> = ifc.ipv6.iter().map(|c| c.to_string()).collect();
+                    if wanted != current {
+                        cmds.push("no ipv6 address".into());
+                        for a in wanted {
+                            cmds.push(format!("ipv6 address {a}"));
+                        }
+                    }
                 }
                 if d.kind == DeviceKind::Switch && ifc.is_physical() {
                     if ifc.switchport.mode == PortMode::Access {
@@ -645,6 +1040,7 @@ impl NptApp {
                             w.desktop = app;
                             w.host_con.focus = true;
                             w.loaded = None;
+                            w.nic = main_nic(&self.net, id);
                         }
                     }
                 });
@@ -669,21 +1065,51 @@ impl NptApp {
     }
 
     fn ip_config_app(&mut self, ui: &mut egui::Ui, id: DeviceId, w: &mut DevWin) {
+        let d = self.net.devices[&id].clone();
+        let nics: Vec<usize> = d.interfaces.iter().enumerate().filter(|(_, i)| i.is_nic()).map(|(n, _)| n).collect();
+        if !nics.contains(&w.nic) {
+            w.nic = nics.first().copied().unwrap_or(0);
+        }
         if w.loaded.is_none() {
-            w.section = Section::Iface(0);
+            w.section = Section::Iface(w.nic);
             w.load(&self.net, id);
         }
-        ui.label(RichText::new("Configurazione IP — FastEthernet0").strong().size(15.0));
+        let nic = w.nic;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Configurazione IP —").strong().size(15.0));
+            if nics.len() > 1 {
+                let before = w.nic;
+                egui::ComboBox::from_id_salt(("nic", id)).selected_text(d.interfaces[w.nic].name.clone()).show_ui(ui, |ui| {
+                    for &n in &nics {
+                        ui.selectable_value(&mut w.nic, n, d.interfaces[n].name.clone());
+                    }
+                });
+                if w.nic != before {
+                    w.section = Section::Iface(w.nic);
+                    w.load(&self.net, id);
+                    w.message = None;
+                }
+            } else {
+                ui.label(RichText::new(&d.interfaces[nic].name).strong().size(15.0));
+            }
+        });
+        if d.interfaces[nic].is_wireless() {
+            match d.state.assoc {
+                Some(ap) => ui.colored_label(LINK_UP, format!("📶 Connesso a \"{}\" tramite {}", d.wifi.ssid, self.net.device_name(ap))),
+                None => ui.colored_label(LINK_DOWN, format!("📶 Nessun access point \"{}\" a portata (Config → Wi-Fi)", d.wifi.ssid)),
+            };
+        }
+        ui.label(RichText::new("IPv4").strong());
         ui.horizontal(|ui| {
             ui.radio_value(&mut w.ipc_dhcp, true, "DHCP");
             ui.radio_value(&mut w.ipc_dhcp, false, "Statico");
         });
         if w.ipc_dhcp {
             if ui.button("🔄 Richiedi indirizzo DHCP").clicked() {
-                self.net.dhcp_request(id, 0);
+                self.net.dhcp_request(id, nic);
                 if self.mode == Mode::Realtime {
                     self.net.run_until_idle(REALTIME_MAX_TICKS);
-                    let ip = self.net.devices[&id].interfaces[0].ip;
+                    let ip = self.net.devices[&id].interfaces[nic].ip;
                     w.message = Some(match ip {
                         Some(c) if !c.addr.is_link_local() => (true, format!("Richiesta DHCP riuscita: {c}")),
                         _ => (false, "Richiesta DHCP fallita: nessun server ha risposto (indirizzo APIPA)".into()),
@@ -692,11 +1118,8 @@ impl NptApp {
                     w.message = Some((true, "DISCOVER inviato: segui i pacchetti nella simulazione".into()));
                 }
                 self.dirty = true;
-                w.loaded = Some(Section::Iface(0));
-                let sec = w.section;
-                w.section = Section::Iface(0);
+                w.section = Section::Iface(nic);
                 w.load(&self.net, id);
-                w.section = sec;
             }
         }
         egui::Grid::new(("ipc", id)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -712,16 +1135,72 @@ impl NptApp {
                 ui.end_row();
             }
         });
-        if !w.ipc_dhcp && ui.button("✔ Applica").clicked() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("IPv6").strong());
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut w.ipv6_auto, true, "Automatico (SLAAC)");
+            ui.radio_value(&mut w.ipv6_auto, false, "Statico");
+            if w.ipv6_auto && ui.button("🔄 Richiedi al router").clicked() {
+                self.net.ipv6_autoconfig(id, nic);
+                if self.mode == Mode::Realtime {
+                    self.net.run_until_idle(REALTIME_MAX_TICKS);
+                    let got = &self.net.devices[&id].interfaces[nic].ipv6;
+                    w.message = Some(if got.is_empty() {
+                        (false, "Nessun Router Advertisement: il router ha 'ipv6 unicast-routing' e un indirizzo /64?".into())
+                    } else {
+                        (true, format!("Indirizzo automatico: {}", got.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")))
+                    });
+                } else {
+                    w.message = Some((true, "Router Solicitation inviata: segui i pacchetti nella simulazione".into()));
+                }
+                self.dirty = true;
+                w.section = Section::Iface(nic);
+                w.load(&self.net, id);
+            }
+        });
+        egui::Grid::new(("ipc6", id)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label("Link-local:");
+            ui.label(RichText::new(d.interfaces[nic].link_local6().to_string()).monospace());
+            ui.end_row();
+            ui.label("Indirizzo IPv6:");
+            ui.add_enabled(!w.ipv6_auto, egui::TextEdit::singleline(&mut w.if_ipv6).hint_text("es. 2001:db8:1::10/64"));
+            ui.end_row();
+            ui.label("Gateway IPv6:");
+            ui.add_enabled(!w.ipv6_auto, egui::TextEdit::singleline(&mut w.ipv6_gw).hint_text("es. 2001:db8:1::1 o FE80::1"));
+            ui.end_row();
+        });
+        if ui.button("✔ Applica").clicked() {
             let r = (|| -> Result<(), String> {
-                apply_host_ip(&mut self.net, id, 0, &w.if_ip, &w.if_mask)?;
+                if !w.ipc_dhcp {
+                    apply_host_ip(&mut self.net, id, nic, &w.if_ip, &w.if_mask)?;
+                }
                 let gw = parse_opt_ip(&w.gateway, "gateway")?;
                 let dns = parse_opt_ip(&w.dns, "server DNS")?;
+                let mut v6 = Vec::new();
+                for a in w.if_ipv6.split(',').map(str::trim).filter(|a| !a.is_empty()) {
+                    let a = if a.contains('/') { a.to_string() } else { format!("{a}/64") };
+                    v6.push(npt_core::ipv6::parse_ipv6_cidr(&a, None)?);
+                }
+                let gw6 = match w.ipv6_gw.trim() {
+                    "" => None,
+                    g => Some(g.parse::<std::net::Ipv6Addr>().map_err(|_| format!("gateway IPv6 non valido: {g}"))?),
+                };
                 let d = self.net.device_mut(id).unwrap();
-                d.gateway = gw;
-                d.dns_server = dns;
-                d.interfaces[0].dhcp_client = false;
-                if let (Some(g), Some(ip)) = (gw, d.interfaces[0].ip) {
+                if !w.ipc_dhcp {
+                    d.gateway = gw;
+                    d.dns_server = dns;
+                    d.interfaces[nic].dhcp_client = false;
+                } else {
+                    d.interfaces[nic].dhcp_client = true;
+                }
+                if !w.ipv6_auto {
+                    d.interfaces[nic].ipv6 = v6;
+                    d.interfaces[nic].ipv6_autoconfig = false;
+                    d.ipv6_gateway = gw6;
+                } else {
+                    d.interfaces[nic].ipv6_autoconfig = true;
+                }
+                if let (Some(g), Some(ip), false) = (gw, d.interfaces[nic].ip, w.ipc_dhcp) {
                     if !ip.contains(g) {
                         return Err(format!("Attenzione: il gateway {g} non è nella rete {}", ip.as_network()));
                     }
