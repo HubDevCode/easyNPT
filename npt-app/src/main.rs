@@ -1,4 +1,4 @@
-//! Avvio dell'applicazione desktop (Linux, Windows, macOS) e web (WebAssembly).
+//! Avvio dell'applicazione desktop (Linux, Windows, macOS).
 
 // Su Windows nessuna finestra di console accanto all'applicazione.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -36,34 +36,6 @@ fn main() -> eframe::Result {
     )
 }
 
+/// Sul web l'avvio è `npt_app::start_web`, chiamato dal modulo JavaScript.
 #[cfg(target_arch = "wasm32")]
-fn main() {
-    use eframe::wasm_bindgen::JsCast as _;
-    use npt_app::{setup, NptApp, Root};
-
-    wasm_bindgen_futures::spawn_local(async {
-        let document = web_sys::window().expect("window").document().expect("document");
-        let canvas = document
-            .get_element_by_id("npt_canvas")
-            .expect("manca il canvas npt_canvas")
-            .dyn_into::<web_sys::HtmlCanvasElement>()
-            .expect("npt_canvas non è un canvas");
-        let result = eframe::WebRunner::new()
-            .start(
-                canvas,
-                eframe::WebOptions::default(),
-                Box::new(|cc| {
-                    setup(&cc.egui_ctx);
-                    Ok(Box::new(Root(NptApp::new())))
-                }),
-            )
-            .await;
-        // Nasconde la schermata di caricamento (o mostra l'errore).
-        if let Some(el) = document.get_element_by_id("loading") {
-            match result {
-                Ok(()) => el.remove(),
-                Err(e) => el.set_inner_html(&format!("<p>Impossibile avviare NPT easy: {e:?}</p>")),
-            }
-        }
-    });
-}
+fn main() {}

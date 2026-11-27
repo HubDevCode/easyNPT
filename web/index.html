@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>NPT easy — simulatore di reti</title>
+  <meta name="description" content="Simulatore di reti didattico: router, switch, Wi-Fi, RIP, ACL, NAT, IPv6.">
+  <meta name="theme-color" content="#376ebe">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="NPT easy">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icona-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f4f6f9; }
+    canvas#npt_canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+    #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+               font: 16px system-ui, sans-serif; color: #2a3340; background: #f4f6f9; gap: 14px; }
+    #loading img { width: 96px; height: 96px; }
+    #barra { position: fixed; right: 12px; bottom: 36px; display: flex; gap: 8px; z-index: 10; }
+    #barra button { font: 14px system-ui, sans-serif; padding: 8px 14px; border-radius: 18px; border: none; cursor: pointer;
+                    background: #376ebe; color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+    #barra button.secondario { background: #ffffff; color: #376ebe; }
+    .nascosto { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="npt_canvas"></canvas>
+  <div id="loading"><img src="icona-192.png" alt=""><div>Caricamento di NPT easy…</div></div>
+  <div id="barra">
+    <button id="installa" class="nascosto" title="Installa NPT easy come app">⬇ Installa l'app</button>
+    <button id="chiudi-barra" class="secondario nascosto" title="Nascondi">✕</button>
+  </div>
+  <script type="module">
+    import init from './npt_app.js';
+    init().catch((e) => {
+      document.getElementById('loading').innerHTML = '<p>Impossibile avviare NPT easy: ' + e + '</p>';
+    });
+
+    // Funziona anche offline: il service worker tiene in cache l'applicazione.
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
+    // Pulsante "Installa l'app" (Chrome, Edge, Android): installata, si apre a schermo intero.
+    const installa = document.getElementById('installa');
+    const chiudi = document.getElementById('chiudi-barra');
+    let richiesta = null;
+    const standalone = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      richiesta = e;
+      if (!standalone) { installa.classList.remove('nascosto'); chiudi.classList.remove('nascosto'); }
+    });
+    installa.addEventListener('click', async () => {
+      if (!richiesta) return;
+      richiesta.prompt();
+      await richiesta.userChoice;
+      richiesta = null;
+      installa.classList.add('nascosto'); chiudi.classList.add('nascosto');
+    });
+    chiudi.addEventListener('click', () => { installa.classList.add('nascosto'); chiudi.classList.add('nascosto'); });
+    window.addEventListener('appinstalled', () => { installa.classList.add('nascosto'); chiudi.classList.add('nascosto'); });
+
+    // iPhone/iPad: l'installazione si fa da Condividi → "Aggiungi a Home".
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    if (ios && !standalone) {
+      installa.textContent = 'Per installare: Condividi → Aggiungi a Home';
+      installa.classList.remove('nascosto'); chiudi.classList.remove('nascosto');
+    }
+  </script>
+</body>
+</html>

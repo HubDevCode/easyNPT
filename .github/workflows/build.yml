@@ -1,0 +1,94 @@
+# Compila NPT easy per tutte le piattaforme: Linux, Windows, macOS, web (PWA) e Android.
+# I file pronti si scaricano dalla pagina dell'esecuzione (sezione "Artifacts").
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p npt-core
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev
+      - run: cargo build --release -p npt-app --bin npt-app
+      - run: |
+          mkdir -p out/npt-easy-linux
+          cp target/release/npt-app out/npt-easy-linux/
+          cp assets/npt-easy.desktop web/icona-512.png out/npt-easy-linux/
+          tar -C out -czf npt-easy-linux-x86_64.tar.gz npt-easy-linux
+      - uses: actions/upload-artifact@v4
+        with: { name: npt-easy-linux, path: npt-easy-linux-x86_64.tar.gz }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p npt-app --bin npt-app
+      - run: Copy-Item target/release/npt-app.exe npt-easy.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: npt-easy-windows, path: npt-easy.exe }
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+      - run: ./scripts/build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: npt-easy-macos, path: dist/npt-easy-macos.zip }
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: wasm32-unknown-unknown }
+      - name: wasm-bindgen-cli (stessa versione del Cargo.lock)
+        run: |
+          V=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | grep version | cut -d'"' -f2)
+          cargo install wasm-bindgen-cli --version "$V" --locked
+      - run: ./scripts/build-web.sh
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: dist/web }
+
+  # Pubblica la web app su GitHub Pages (attiva Pages → "GitHub Actions" nelle impostazioni del repository).
+  pages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: web
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - run: cargo install cargo-ndk --locked
+      - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ./scripts/build-android.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: npt-easy-android, path: dist/npt-easy.apk }

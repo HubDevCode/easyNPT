@@ -34,22 +34,57 @@ pub fn setup(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);
 }
 
+/// Avvio nel browser (WebAssembly): chiamata automaticamente da `init()` in index.html.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start_web() {
+    use eframe::wasm_bindgen::JsCast as _;
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window().expect("window").document().expect("document");
+        let canvas = document
+            .get_element_by_id("npt_canvas")
+            .expect("manca il canvas npt_canvas")
+            .dyn_into::<web_sys::HtmlCanvasElement>()
+            .expect("npt_canvas non è un canvas");
+        let result = eframe::WebRunner::new()
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|cc| {
+                    setup(&cc.egui_ctx);
+                    Ok(Box::new(Root(NptApp::new())))
+                }),
+            )
+            .await;
+        // Nasconde la schermata di caricamento (o mostra l'errore).
+        if let Some(el) = document.get_element_by_id("loading") {
+            match result {
+                Ok(()) => el.remove(),
+                Err(e) => el.set_inner_html(&format!("<p>Impossibile avviare NPT easy: {e:?}</p>")),
+            }
+        }
+    });
+}
+
 /// Avvio su Android (NativeActivity).
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("npt-easy"));
+    std::panic::set_hook(Box::new(|p| log::error!("panic: {p}")));
     if let Some(dir) = app.internal_data_path() {
         let _ = platform::DATA_DIR.set(dir.join("progetti"));
     }
     let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
-    let _ = eframe::run_native(
+    let r = eframe::run_native(
         "NPT easy",
         options,
         Box::new(|cc| {
             setup(&cc.egui_ctx);
-            // Più spazio ai polpastrelli.
-            cc.egui_ctx.set_zoom_factor(1.6);
             Ok(Box::new(Root(NptApp::new())))
         }),
     );
+    if let Err(e) = r {
+        log::error!("avvio fallito: {e}");
+    }
 }

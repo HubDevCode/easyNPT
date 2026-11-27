@@ -108,6 +108,8 @@ pub struct NptApp {
     last_title: String,
     show_about: bool,
     show_help: bool,
+    /// Pannello laterale destro visibile (sugli schermi stretti parte chiuso).
+    pub show_side: Option<bool>,
 }
 
 impl NptApp {
@@ -140,6 +142,7 @@ impl NptApp {
             last_title: String::new(),
             show_about: false,
             show_help: false,
+            show_side: None,
         }
     }
 
@@ -185,8 +188,11 @@ impl NptApp {
         self.handle_keys(&ctx);
         self.top_bar(ui);
         self.status_bar(ui);
+        let show_side = *self.show_side.get_or_insert(ui.max_rect().width() >= 900.0);
         self.left_panel(ui);
-        self.side_panel(ui);
+        if show_side {
+            self.side_panel(ui);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::from_rgb(244, 246, 249)))
             .show(ui, |ui| self.canvas(ui));
@@ -419,6 +425,7 @@ impl NptApp {
                 self.net.events.clear();
                 self.selected_event = None;
                 self.side_tab = SideTab::Simulation;
+                self.show_side = Some(true);
                 self.status = "Simulazione: crea una PDU (✉) o un ping, poi usa ▶ o ⏭.".into();
             }
             Mode::Realtime => {
@@ -469,7 +476,9 @@ impl NptApp {
         egui::Panel::top("top").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.label(RichText::new("NPT").strong().size(18.0).color(ACCENT));
-                ui.label(RichText::new("easy").italics().size(13.0));
+                if ui.ctx().content_rect().width() >= 760.0 {
+                    ui.label(RichText::new("easy").italics().size(13.0));
+                }
                 ui.separator();
                 ui.menu_button("File", |ui| {
                     if ui.button("Nuovo            Ctrl+N").clicked() {
@@ -540,10 +549,15 @@ impl NptApp {
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.selectable_label(self.mode == Mode::Simulation, "⏱ Simulazione").clicked() {
+                    let narrow = ui.ctx().content_rect().width() < 760.0;
+                    let side = self.show_side.unwrap_or(true);
+                    if ui.selectable_label(side, "≡").on_hover_text("Mostra/nascondi il pannello laterale").clicked() {
+                        self.show_side = Some(!side);
+                    }
+                    if ui.selectable_label(self.mode == Mode::Simulation, if narrow { "⏱" } else { "⏱ Simulazione" }).on_hover_text("Simulazione").clicked() {
                         self.set_mode(Mode::Simulation);
                     }
-                    if ui.selectable_label(self.mode == Mode::Realtime, "⚡ Tempo reale").clicked() {
+                    if ui.selectable_label(self.mode == Mode::Realtime, if narrow { "⚡" } else { "⚡ Tempo reale" }).on_hover_text("Tempo reale").clicked() {
                         self.set_mode(Mode::Realtime);
                     }
                 });
@@ -555,6 +569,9 @@ impl NptApp {
         egui::Panel::bottom("status").exact_size(24.0).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(&self.status);
+                if ui.ctx().content_rect().width() < 900.0 {
+                    return;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!(
                         "{} dispositivi · {} cavi · zoom {:.0}% · tick {}",

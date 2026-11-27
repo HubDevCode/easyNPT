@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NPT easy
+Comment=Simulatore di reti didattico
+Exec=npt-app %f
+Icon=npt-easy
+Terminal=false
+Categories=Education;Network;
+MimeType=application/x-netpacket;

@@ -7,6 +7,7 @@
 
 use eframe::egui;
 use std::path::PathBuf;
+#[cfg(not(target_os = "android"))]
 use std::sync::mpsc::Sender;
 
 /// Un file aperto dall'utente.

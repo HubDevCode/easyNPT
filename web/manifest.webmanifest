@@ -1,0 +1,19 @@
+{
+  "name": "NPT easy — simulatore di reti",
+  "short_name": "NPT easy",
+  "description": "Simulatore di reti didattico: router, switch, Wi-Fi, RIP, ACL, NAT, IPv6.",
+  "lang": "it",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#f4f6f9",
+  "theme_color": "#376ebe",
+  "categories": ["education", "utilities"],
+  "icons": [
+    { "src": "icona-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icona-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icona-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

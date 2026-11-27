@@ -1,2 +1,6 @@
 target/
 *.npt.bak
+dist/
+*.keystore
+.playwright-mcp/
+build/
