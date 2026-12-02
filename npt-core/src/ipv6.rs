@@ -106,6 +106,10 @@ impl Network {
             self.log(to.device, EventKind::Dropped, "IPv6 non attivo su questa interfaccia".into(), Some(frame));
             return;
         }
+        if crate::addr::is_link_local6(p.src) {
+            self.devices.get_mut(&to.device).unwrap().state.ll_iface.insert(p.src, to.iface);
+        }
+        let dev = &self.devices[&to.device];
         let ifc = &dev.interfaces[to.iface];
         let my_groups = std::iter::once(ifc.link_local6()).chain(ifc.ipv6.iter().map(|c| c.addr)).map(solicited_node);
         let mine = dev.owns_ip6(p.dst)
@@ -263,6 +267,10 @@ impl Network {
     }
 
     fn forward6(&mut self, from: Endpoint, mut p: Ipv6Packet, frame: &Frame) {
+        if crate::addr::is_link_local6(p.dst) || crate::addr::is_link_local6(p.src) {
+            self.log(from.device, EventKind::Dropped, "gli indirizzi link-local non vengono instradati".into(), Some(frame));
+            return;
+        }
         if p.hop_limit <= 1 {
             self.log(from.device, EventKind::Dropped, "hop limit scaduto".into(), Some(frame));
             self.icmp6_error(from, &p, Icmp6Kind::TimeExceeded);

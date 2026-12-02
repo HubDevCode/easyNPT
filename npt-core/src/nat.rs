@@ -126,12 +126,12 @@ impl Network {
                     .and_then(|i| d.interfaces[i].ip)
                     .ok_or_else(|| format!("NAT: l'interfaccia {name} non ha un indirizzo"))?
                     .addr;
-                (ip, free_port(sport, |pt| used(ip, pt)))
+                (ip, free_port(sport, |pt| used(ip, pt)).ok_or_else(|| format!("NAT: porte esaurite sull'indirizzo {ip}"))?)
             }
             NatTarget::Pool(name) => {
                 let pool = d.nat.pools.iter().find(|pl| &pl.name == name).ok_or_else(|| format!("NAT: pool {name} inesistente"))?;
                 if rule.overload {
-                    (pool.start, free_port(sport, |pt| used(pool.start, pt)))
+                    (pool.start, free_port(sport, |pt| used(pool.start, pt)).ok_or_else(|| format!("NAT: porte esaurite nel pool {name}"))?)
                 } else {
                     // NAT dinamico 1:1: lo stesso host riusa il suo indirizzo, altrimenti il primo libero.
                     let mine = d.state.nat_table.iter().find(|e| e.local == p.src && pool.contains(e.global)).map(|e| e.global);
@@ -146,7 +146,12 @@ impl Network {
             }
         };
         let entry = NatEntry { proto, local: p.src, local_port: sport, global, global_port: gport, outside: p.dst };
-        self.devices.get_mut(&dev).unwrap().state.nat_table.push(entry);
+        let table = &mut self.devices.get_mut(&dev).unwrap().state.nat_table;
+        // Le traduzioni dinamiche non scadono a tempo: si tengono le più recenti.
+        if table.len() >= MAX_NAT_ENTRIES {
+            table.drain(..MAX_NAT_ENTRIES / 4);
+        }
+        table.push(entry);
         p.src = global;
         set_src_port(p, gport);
         Ok(Some(format!("NAT: {orig}:{sport} → {global}:{gport}")))
@@ -181,10 +186,13 @@ impl Network {
     }
 }
 
+/// Massimo numero di traduzioni dinamiche per router.
+const MAX_NAT_ENTRIES: usize = 4096;
+
 /// Porta libera per il PAT: la stessa se disponibile, altrimenti la prima da 1024 in su.
-fn free_port(want: u16, used: impl Fn(u16) -> bool) -> u16 {
+fn free_port(want: u16, used: impl Fn(u16) -> bool) -> Option<u16> {
     if !used(want) {
-        return want;
+        return Some(want);
     }
-    (1024..=u16::MAX).find(|p| !used(*p)).unwrap_or(want)
+    (1024..=u16::MAX).find(|p| !used(*p))
 }

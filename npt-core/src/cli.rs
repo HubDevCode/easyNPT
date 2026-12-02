@@ -434,7 +434,8 @@ impl CliSession {
             }
             if let IfaceKind::Sub { vlan, .. } = ifc.kind {
                 if vlan != 0 {
-                    let _ = writeln!(s, " encapsulation dot1Q {vlan}");
+                    let native = if ifc.native { " native" } else { "" };
+                    let _ = writeln!(s, " encapsulation dot1Q {vlan}{native}");
                 }
             }
             if d.kind.is_l2() && ifc.is_physical() {
@@ -1076,6 +1077,8 @@ impl CliSession {
                     }
                     pick(arg(t, 1)?, &["dot1q"])?;
                     let v = if neg { 0 } else { vlan_id(arg(t, 2)?)? };
+                    let native = !neg && t.get(3).is_some_and(|x| pick(x, &["native"]).is_ok());
+                    d.interfaces[i].native = native;
                     if let IfaceKind::Sub { parent, .. } = d.interfaces[i].kind {
                         d.interfaces[i].kind = IfaceKind::Sub { parent, vlan: if neg { 0 } else { v } };
                     }
@@ -1422,7 +1425,7 @@ impl CliSession {
                     v.push(("switchport", "mode access|trunk, access vlan N, trunk native|allowed vlan"));
                 } else {
                     v.push(("clock", "clock rate <bps> (interfacce seriali)"));
-                    v.push(("encapsulation", "encapsulation dot1Q <vlan> (sottointerfacce)"));
+                    v.push(("encapsulation", "encapsulation dot1Q <vlan> [native] (sottointerfacce)"));
                     v[2].1 = "ip address | helper-address | access-group <acl> in|out | nat inside|outside";
                 }
                 v.sort();
@@ -1802,7 +1805,7 @@ fn show_nat_translations(net: &Network, dev: DeviceId) -> String {
         let pro = if e.proto == 1 { "icmp" } else { "udp" };
         let g = format!("{}:{}", e.global, e.global_port);
         let l = format!("{}:{}", e.local, e.local_port);
-        let o = format!("{}:{}", e.outside, e.local_port);
+        let o = format!("{}:{}", e.outside, e.global_port);
         let _ = writeln!(s, "{:<5}{:<22}{:<22}{:<22}{}", pro, g, l, o, o);
     }
     for st in &d.nat.statics {

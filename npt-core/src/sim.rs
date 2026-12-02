@@ -734,7 +734,8 @@ impl Network {
                     self.log(dev_id, EventKind::Dropped, format!("{short}: manca 'encapsulation dot1Q'"), Some(&frame));
                     return;
                 }
-                frame.vlan = Some(vlan);
+                // La VLAN nativa viaggia senza tag.
+                frame.vlan = if ifc.native { None } else { Some(vlan) };
                 self.emit_phys(dev_id, parent, frame);
             }
             IfaceKind::Svi { vlan } => self.switch_forward(dev_id, vlan, frame, None),
@@ -914,7 +915,15 @@ impl Network {
     pub(crate) fn l3_dispatch(&mut self, to: Endpoint, mut frame: Frame) {
         let dev = &self.devices[&to.device];
         let logical = match frame.vlan {
-            None => to.iface,
+            // Senza tag: alla sottointerfaccia della VLAN nativa, se c'è (con "native", oppure
+            // la VLAN 1 quando la porta fisica non ha un indirizzo); altrimenti alla porta stessa.
+            None => dev
+                .interfaces
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.enabled && matches!(i.kind, IfaceKind::Sub { parent, .. } if parent == to.iface))
+                .find(|(_, i)| i.native || (i.kind == IfaceKind::Sub { parent: to.iface, vlan: 1 } && dev.interfaces[to.iface].ip.is_none()))
+                .map_or(to.iface, |(n, _)| n),
             Some(v) => {
                 let sub = dev.interfaces.iter().position(|i| i.kind == IfaceKind::Sub { parent: to.iface, vlan: v });
                 match sub {

@@ -1093,3 +1093,21 @@ fn device_can_reach_its_own_address() {
     net.run_until_idle(100);
     assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
 }
+
+#[test]
+fn router_on_a_stick_native_vlan_1() {
+    let mut net = Network::new();
+    let r = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let sw = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    let pc = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    net.connect(Endpoint { device: r, iface: 0 }, Endpoint { device: sw, iface: 24 }).unwrap();
+    net.connect(Endpoint { device: pc, iface: 0 }, Endpoint { device: sw, iface: 0 }).unwrap();
+    let mut s = CliSession::new();
+    cli(&mut net, sw, &mut s, "enable\nconf t\nint g0/1\nswitchport mode trunk");
+    let mut s = CliSession::new();
+    cli(&mut net, r, &mut s, "enable\nconf t\nint g0/0\nno shut\nint g0/0.1\nencapsulation dot1Q 1\nip address 192.168.1.1 255.255.255.0");
+    set_ip(&mut net, pc, 0, "192.168.1.10/24");
+    net.ping(pc, ip("192.168.1.1")).unwrap();
+    net.run_until_idle(200);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+}

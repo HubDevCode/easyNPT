@@ -299,6 +299,9 @@ pub struct Interface {
     /// `ip nat inside` / `ip nat outside`
     #[serde(default)]
     pub nat: NatSide,
+    /// Sottointerfaccia della VLAN nativa (`encapsulation dot1Q N native`): frame senza tag.
+    #[serde(default)]
+    pub native: bool,
 }
 
 impl Interface {
@@ -321,6 +324,7 @@ impl Interface {
             acl_in: None,
             acl_out: None,
             nat: NatSide::None,
+            native: false,
         }
     }
 
@@ -594,6 +598,8 @@ pub struct RuntimeState {
     pub wifi_table: BTreeMap<Mac, DeviceId>,
     /// Server DHCP: indirizzi offerti e non ancora confermati (riservati).
     pub dhcp_offers: Vec<DhcpLease>,
+    /// Interfaccia da cui si è sentito ogni vicino link-local IPv6 (fe80::/10 vale solo sul suo link).
+    pub ll_iface: BTreeMap<Ipv6Addr, usize>,
 }
 
 impl Default for RuntimeState {
@@ -611,6 +617,7 @@ impl Default for RuntimeState {
             assoc: None,
             wifi_table: BTreeMap::new(),
             dhcp_offers: Vec::new(),
+            ll_iface: BTreeMap::new(),
         }
     }
 }
@@ -829,6 +836,8 @@ impl Device {
         st.pending.iter_mut().for_each(|p| p.iface = shift(p.iface));
         st.pending6.retain(|p| p.iface != i);
         st.pending6.iter_mut().for_each(|p| p.iface = shift(p.iface));
+        st.ll_iface.retain(|_, p| *p != i);
+        st.ll_iface.values_mut().for_each(|p| *p = shift(*p));
         st.mac_table.retain(|_, p| *p != i);
         st.mac_table.values_mut().for_each(|p| *p = shift(*p));
         true
@@ -949,6 +958,10 @@ impl Device {
     /// Ricerca IPv6. I link-local sono sempre "on-link" sulla prima interfaccia IPv6 attiva.
     pub fn lookup_route6(&self, dst: Ipv6Addr) -> Option<(usize, Ipv6Addr)> {
         if crate::addr::is_link_local6(dst) {
+            // Un link-local si raggiunge dall'interfaccia su cui è stato sentito; altrimenti dalla prima attiva.
+            if let Some(&i) = self.state.ll_iface.get(&dst).filter(|i| self.iface_up(**i) && self.ipv6_active(**i)) {
+                return Some((i, dst));
+            }
             return (0..self.interfaces.len()).find(|i| self.iface_up(*i) && self.ipv6_active(*i)).map(|i| (i, dst));
         }
         self.routing_table6()
