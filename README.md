@@ -1,4 +1,4 @@
-# NetPackeT — *NPT easy*
+# NetPackeT — *NPT easy* 2.0
 
 **NPT easy** è un simulatore di reti didattico scritto in Rust. Si disegna una rete
 trascinando dispositivi (router, switch, hub, access point, PC, laptop, server, smartphone)
@@ -119,7 +119,7 @@ orizzontale in basso** da scorrere col dito; ruotando lo schermo tornano nella c
 - **Griglia** di sfondo, **zoom** dal 30% al 300% con Ctrl+rotella o con due dita (pinch), centrato sul puntatore; **pan** trascinando lo sfondo (o col tasto centrale del mouse).
 - **Dispositivi** con icone vettoriali originali, nome sotto l'icona; passando sopra col mouse un *tooltip* elenca porte, IP, stato e a chi è collegata ogni porta.
 - **Cavi** disegnati secondo il tipo: rame dritto linea continua, rame incrociato tratteggiato, fibra arancione, **seriale rosso con il fulmine** a zig-zag al centro.
-- **Spie di porta** a ogni estremità dei cavi: verde se la porta è *up/up*, rossa altrimenti (spenta, scollegata, VLAN inesistente…), con il nome breve della porta (`Gi0/0`, `Fa0/1`, `Se0/0/0`).
+- **Spie di porta** a ogni estremità dei cavi: verde se la porta è *up/up*, **arancione** se è bloccata dallo Spanning Tree (§6.2), rossa altrimenti (spenta, scollegata, VLAN inesistente…), con il nome breve della porta (`Gi0/0`, `Fa0/1`, `Se0/0/0`).
 - **Copertura Wi-Fi**: ogni access point ha un cerchio azzurro che mostra la portata del segnale (più intenso quando è selezionato); i client associati sono uniti all'AP da una linea tratteggiata azzurra.
 - **Buste** in modalità simulazione: ogni frame in viaggio è una busta colorata secondo il protocollo (legenda nel pannello *Simulazione*).
 - **Anteprima**: mentre si sceglie la seconda estremità di un cavo o di una PDU, una linea tratteggiata segue il puntatore.
@@ -162,7 +162,8 @@ Le schede disponibili dipendono dal tipo:
 A sinistra l'elenco delle sezioni, a destra il modulo, in basso il riquadro **"Comandi IOS
 equivalenti"**: ogni volta che si preme *Applica* il programma traduce il modulo in comandi IOS,
 li esegue sulla CLI del dispositivo e li mostra lì. È un modo per imparare la sintassi dei
-comandi partendo dall'interfaccia grafica.
+comandi partendo dall'interfaccia grafica. Ogni comando digitato nella scheda CLI fa ricaricare
+i moduli, che mostrano quindi sempre la configurazione in uso (anche dopo un `no interface`).
 
 - **Impostazioni** (globale): hostname / nome visualizzato, default gateway (terminali e switch), server DNS.
 - **Routing statico** (router): aggiunta e rimozione di rotte `rete / maschera / next hop`.
@@ -170,7 +171,7 @@ comandi partendo dall'interfaccia grafica.
 - **ACL e NAT** (router): creazione di ACL standard/estese digitando la regola (es. `deny icmp any host 10.0.0.1 echo`), elenco delle regole con contatori, eliminazione; NAT statico (locale ↔ globale), pool NAT, PAT (overload) sull'IP di un'interfaccia.
 - **Wi-Fi** (access point, laptop, smartphone): SSID (1–32 caratteri), sicurezza *Aperta* o *WPA2-PSK* (password di almeno 8 caratteri), canale 1–13. Per l'AP elenca i client associati; per i client mostra a quale AP sono collegati o perché non lo sono.
 - **Database VLAN** (switch): aggiunta di una VLAN con numero e nome (rifarlo con lo stesso numero la rinomina) e rimozione (la 1 non si può eliminare).
-- **Interfacce**: una voce per porta con pallino verde/rosso. Per ogni porta: stato e collegamento, MAC, interruttore *Porta accesa*, descrizione, IP e maschera, IP helper (relay DHCP), VLAN dot1Q delle sottointerfacce, indirizzi IPv6 e link-local, ACL in ingresso e in uscita, lato NAT (no / inside / outside). Sulle porte di switch: modalità *Access* o *Trunk*, VLAN di accesso, VLAN nativa, VLAN permesse.
+- **Interfacce**: una voce per porta con pallino verde/rosso. Per ogni porta: stato e collegamento, MAC, interruttore *Porta accesa*, descrizione, IP e maschera (puntata, `/24` o solo `24`), IP helper (relay DHCP), VLAN dot1Q delle sottointerfacce, indirizzi IPv6 e link-local, ACL in ingresso e in uscita, lato NAT (no / inside / outside). Sulle porte di switch: modalità *Access* o *Trunk*, VLAN di accesso, VLAN nativa, VLAN permesse.
 
 #### CLI
 
@@ -180,7 +181,7 @@ banner MOTD (se configurato) e il modello del dispositivo.
 
 #### Desktop
 
-- **Configurazione IP**: per ogni scheda di rete, *DHCP* o *Statico* (IP, maschera, gateway, DNS) con il pulsante *Richiedi indirizzo DHCP*; per IPv6, *Automatico (SLAAC)* con *Richiedi al router* oppure *Statico* (indirizzo, gateway IPv6); mostra sempre il link-local.
+- **Configurazione IP**: per ogni scheda di rete, *DHCP* o *Statico* (IP, maschera, gateway, DNS) con il pulsante *Richiedi indirizzo DHCP*. *Applica* controlla prima tutti i campi e cambia la configurazione solo se sono tutti validi; un gateway fuori dalla rete viene applicato ma segnalato; per IPv6, *Automatico (SLAAC)* con *Richiedi al router* oppure *Statico* (indirizzo, gateway IPv6); mostra sempre il link-local.
 - **Prompt dei comandi**: console stile Windows (`C:\>`) con i comandi del §8.
 
 #### Servizi (Server)
@@ -201,18 +202,27 @@ banner MOTD (se configurato) e il modello del dispositivo.
 | Web | selettore di file del browser | *download* del file `.npt` |
 | Android | elenco *Progetti* nella memoria dell'app | nella memoria dell'app, con nome |
 
+**Modifiche non salvate.** Se il progetto ha modifiche non salvate (pallino `•` nel titolo),
+*Nuovo*, *Apri*, *Esempi*, *Esci*, la chiusura della finestra e l'apertura di un progetto su
+Android chiedono prima conferma con la finestra *Modifiche non salvate*: **Salva prima**,
+**Scarta le modifiche** o **Annulla**. Sul web il browser avvisa prima di chiudere o ricaricare
+la scheda.
+
 ### 2.8 Scorciatoie
 
 | Tasto | Azione |
 |-------|--------|
 | Ctrl+N / Ctrl+O / Ctrl+S | Nuovo / Apri / Salva |
-| Canc | Elimina la selezione |
+| Canc / Backspace | Elimina la selezione |
 | Esc | Torna allo strumento Seleziona (annulla cavo o PDU in corso) |
 | F11 | Schermo intero |
 | Ctrl+rotella, pinch | Zoom |
 | Trascina lo sfondo / tasto centrale | Sposta la vista |
 | ↑ / ↓ nelle console | Cronologia dei comandi |
 | Invio / Esc nella finestra del cavo | Collega / Annulla |
+
+Le scorciatoie non valgono mentre si scrive in un campo di testo: Ctrl+N nella CLI, ad
+esempio, non cancella il progetto, e Invio in una console non conferma la finestra del cavo.
 
 ---
 
@@ -221,7 +231,7 @@ banner MOTD (se configurato) e il modello del dispositivo.
 | Dispositivo | Modello | Porte | Livello | Note |
 |-------------|---------|-------|---------|------|
 | **Router** | NPT-R3G2S | `GigabitEthernet0/0-2`, `Serial0/0/0-1` | 3 | Porte **spente** all'avvio, come sui router reali (`no shutdown`). Routing statico e RIP, ACL, NAT, DHCP server e relay, IPv6. CLI IOS. |
-| **Switch** | NPT-SW24 | `FastEthernet0/1-24`, `GigabitEthernet0/1-2`, SVI `Vlan1` | 2 | Tabella MAC per VLAN, porte access/trunk 802.1Q, SVI di gestione con `ip default-gateway`. CLI IOS. |
+| **Switch** | NPT-SW24 | `FastEthernet0/1-24`, `GigabitEthernet0/1-2`, SVI `Vlan1` | 2 | Tabella MAC per VLAN, porte access/trunk 802.1Q, Spanning Tree automatico, SVI di gestione con `ip default-gateway`. CLI IOS. |
 | **Hub** | NPT-Hub8 | `Port0-7` | 1 | Ripete ogni frame su tutte le altre porte. |
 | **Access Point** | NPT-AP | `FastEthernet0`, `Wireless0` | 2 | Bridge tra cavo e radio, SSID, aperta o WPA2-PSK, canale, area di copertura. |
 | **PC** | NPT-PC | `FastEthernet0` | host | IP statico o DHCP, IPv6, gateway, DNS, prompt dei comandi. |
@@ -234,7 +244,7 @@ I nomi delle interfacce si possono sempre scrivere abbreviati: `g0/0`, `fa0/1`, 
 `gig 0/0.10`, `vlan 1`.
 
 **Interfacce logiche** che si creano da CLI:
-- **sottointerfacce** di router (`interface g0/0.10` + `encapsulation dot1Q 10`) per il router-on-a-stick;
+- **sottointerfacce** di router (`interface g0/0.10` + `encapsulation dot1Q 10`) per il router-on-a-stick, solo su porte Ethernet fisiche (non esistono sotto-sottointerfacce né sottointerfacce seriali);
 - **SVI** di switch (`interface vlan 10`).
 
 ---
@@ -262,8 +272,9 @@ dispositivi dello stesso gruppo.
 vicino) e i frame nell'ispettore mostrano HDLC invece di Ethernet. `clock rate` ed
 `encapsulation hdlc|ppp` sono accettati sulle porte seriali.
 
-Un collegamento è *up* quando entrambe le porte sono accese. Eliminando un cavo si cancellano
-anche le voci della tabella MAC che puntavano a quella porta e i frame in viaggio su di esso.
+Un collegamento è *up* quando entrambe le porte sono accese. Eliminando un cavo, o spegnendo
+una porta, si cancellano anche le voci della tabella MAC che puntavano a quella porta; eliminando
+un cavo spariscono anche i frame in viaggio su di esso.
 
 ---
 
@@ -291,7 +302,14 @@ Il tempo avanza a **tick**. A ogni `step()`:
 4. se la rete è **inattiva** (nessun frame in volo e nessun pacchetto in attesa) le operazioni rimaste senza risposta vengono chiuse: i ping diventano *Request timed out*, le risoluzioni DNS falliscono per timeout, i client DHCP bloccati passano ad APIPA.
 
 In **tempo reale** il motore esegue `run_until_idle()`: tick dopo tick finché la rete torna
-inattiva, con un limite di sicurezza di 5000 tick. In **simulazione** è l'interfaccia a chiamare
+inattiva, con un limite di sicurezza di 5000 tick.
+
+**Protezioni.** Il motore non può bloccarsi anche con topologie sbagliate:
+
+- lo **Spanning Tree** (§6.2) blocca le porte ridondanti tra switch, quindi anelli e cavi doppi non creano tempeste di broadcast;
+- ogni frame conta i dispositivi di livello 2 che attraversa: oltre **32** viene scartato ("gira in un anello di livello 2"). Questo ferma gli anelli che lo Spanning Tree non può bloccare, ad esempio tra soli hub;
+- se in un tick ci sono più di **20 000** frame in viaggio, il traffico viene fermato con un evento *Fallito* che spiega il motivo;
+- il registro conserva al massimo **50 000** eventi (i più vecchi vengono scartati) e ogni router al massimo **4096** traduzioni NAT dinamiche. In **simulazione** è l'interfaccia a chiamare
 `step()` a ogni passo dell'animazione, interpolando la posizione delle buste tra i due estremi
 del cavo.
 
@@ -299,6 +317,7 @@ del cavo.
 
 Prima di ogni comando (CLI, prompt, PDU in tempo reale) la rete esegue `converge()`, che:
 
+- ricalcola lo **Spanning Tree** e toglie dalle tabelle MAC le voci di porte non più operative (lo stesso avviene all'inizio di ogni tick);
 - ricalcola le **associazioni Wi-Fi** (ogni client si associa all'AP più vicino, a portata, con SSID e chiave uguali; se l'associazione cambia e il client usa il DHCP, parte una richiesta DHCP);
 - controlla se è cambiata la **configurazione RIP** (calcolando una firma di configurazione, indirizzi e stato delle interfacce dei router RIP): se sì, azzera le rotte imparate e fa ripartire gli aggiornamenti finché la rete converge.
 
@@ -356,17 +375,35 @@ Gli errori ICMP non vengono mai generati in risposta ad altri errori ICMP.
 - **Hub**: ripete il frame su tutte le altre porte attive (un unico dominio di collisione/broadcast).
 - **Switch**: impara il MAC sorgente nella tabella `(VLAN, MAC) → porta`; se la destinazione è nota inoltra solo su quella porta (e filtra se è la stessa porta d'ingresso), altrimenti — o per broadcast e multicast — fa **flooding** su tutte le porte della stessa VLAN.
 - **MAC multicast** calcolati come da standard: `01:00:5e:…` per IPv4, `33:33:…` per IPv6.
+- Quando una porta va giù (spenta o scollegata) le voci della tabella MAC che puntavano a lei vengono cancellate, come sugli switch reali.
 
-### 6.2 VLAN e trunk 802.1Q
+### 6.2 Spanning Tree (semplificato)
+
+Se switch, hub e access point sono collegati da più percorsi (un triangolo di switch, due cavi
+tra gli stessi switch), senza protezione i broadcast girerebbero all'infinito moltiplicandosi.
+NPT easy calcola automaticamente un unico albero per tutte le VLAN, come il CST di IEEE 802.1D:
+
+- **root bridge**: lo switch con il bridge ID più basso (il MAC più basso, a parità di priorità);
+- ogni altro bridge raggiunge la radice per il percorso con meno salti; a parità vince il vicino con bridge ID più basso, poi la porta con numero più basso;
+- ogni collegamento che chiuderebbe un anello viene **bloccato** sulla porta dello switch più lontano dalla radice: la porta non riceve, non inoltra e non impara MAC (evento "bloccata dallo Spanning Tree"), e sull'area di lavoro la sua spia diventa **arancione**;
+- quando la topologia cambia (cavo aggiunto o tolto, porta spenta) l'albero viene ricalcolato subito e le tabelle MAC ripartono da zero: togliendo un collegamento attivo, una porta bloccata passa a inoltrare.
+
+Non ci sono BPDU né timer (la convergenza è istantanea) e i comandi `spanning-tree` della CLI
+sono accettati senza effetto. Gli anelli di soli hub non hanno porte bloccabili: li ferma il
+limite di 32 dispositivi di livello 2 per frame (§5.2).
+
+### 6.3 VLAN e trunk 802.1Q
 
 - Database VLAN per switch (la VLAN 1 `default` esiste sempre e non si elimina).
 - **Porte access**: appartengono a una VLAN; frame senza tag. Se la VLAN di accesso non esiste nel database, i frame vengono scartati.
 - **Porte trunk**: trasportano più VLAN con il tag 802.1Q; **VLAN nativa** senza tag; **allowed list** (`all`, `none`, elenco, `add`, `remove`, `except`). I frame di una VLAN non ammessa sono scartati.
 - **SVI** (`interface vlan N`): interfaccia di gestione dello switch, *up* se esiste la VLAN e almeno una porta attiva la trasporta; risponde al ping.
 - **Router-on-a-stick**: sottointerfacce `g0/0.N` con `encapsulation dot1Q N`; il router smista i frame taggati sulla sottointerfaccia giusta e instrada tra le VLAN.
+- **VLAN nativa sul router**: `encapsulation dot1Q N native` fa viaggiare la VLAN N senza tag. I frame senza tag che arrivano sulla porta fisica vanno alla sottointerfaccia nativa; se non ce n'è una e la porta fisica non ha indirizzo, vanno alla sottointerfaccia della VLAN 1. Così funziona anche il caso tipico della VLAN 1 nativa sul trunk.
+- I numeri di VLAN sono controllati ovunque (1-4094): `vlan`, `interface vlan`, `encapsulation dot1Q`, `switchport access|trunk native vlan`.
 - `show vlan brief`, `show interfaces trunk`, `show mac address-table`.
 
-### 6.3 ARP
+### 6.4 ARP
 
 Richiesta in broadcast "chi ha questo IP?", risposta unicast, aggiornamento della cache ARP di
 entrambi. I pacchetti IP aspettano in coda la risoluzione; dopo 12 tick senza risposta vengono
@@ -374,37 +411,39 @@ scartati. Il router risponde all'ARP anche per gli indirizzi globali del NAT sta
 sull'interfaccia outside. Cache visibile con `arp -a` / `show arp`, svuotabile con `arp -d` /
 `clear arp-cache`.
 
-### 6.4 IPv4 e routing
+### 6.5 IPv4 e routing
 
 - Indirizzi validati: niente indirizzo di rete o di broadcast della subnet, niente 0.0.0.0, multicast o /0; due interfacce dello stesso router non possono stare su subnet sovrapposte.
 - La **tabella di routing** è calcolata al volo: reti **connesse** (`C`) e indirizzi **locali** (`L`), rotte **statiche** (`S`, se il next hop è raggiungibile su una rete connessa), rotte **RIP** (`R`, con metrica), **default gateway** dei terminali (`S*`).
 - **Distanza amministrativa**: connesse 0, statiche 1, RIP 120.
 - **Longest prefix match**.
 - TTL iniziale 128 per i terminali e 255 per i router; un loop di routing termina con *TTL exceeded*.
+- Un pacchetto per uno dei propri indirizzi (ping a se stessi, un server che usa se stesso come DNS) viene consegnato internamente, senza passare dal cavo.
 
-### 6.5 ICMP, ping e traceroute
+### 6.6 ICMP, ping e traceroute
 
 - Echo request/reply, *Destination Unreachable* (nessuna rotta), *Time Exceeded* (TTL), *Administratively Prohibited* (bloccato da ACL, codice 13).
 - **Ping**: dai PC (`ping`, 4 pacchetti, `-n N`, `-t`) e dalla CLI (5 pacchetti, simboli `!`, `.`, `U`, percentuale di successo).
 - **Traceroute**: un probe per TTL crescente fino alla destinazione (massimo 30 salti), con l'indirizzo di chi risponde a ogni salto.
 
-### 6.6 DHCP
+### 6.7 DHCP
 
 - **Server** su un Server (scheda Servizi) o su un **Router** (`ip dhcp pool`). Ogni pool ha rete, default router, DNS, IP iniziale e numero massimo di utenti; il router supporta gli **indirizzi esclusi** (`ip dhcp excluded-address`).
-- Scambio completo **DISCOVER → OFFER → REQUEST → ACK** (o **NAK**), con identificativo di transazione (xid). L'indirizzo offerto resta **riservato** finché il client non conferma, così due client contemporanei non ricevono lo stesso indirizzo.
+- Scambio completo **DISCOVER → OFFER → REQUEST → ACK** (o **NAK**), con identificativo di transazione (xid). L'indirizzo offerto resta **riservato** finché il client non conferma, così due client contemporanei non ricevono lo stesso indirizzo. Con due server, quello non scelto dal client libera subito l'indirizzo offerto.
+- Un pool con rete /31 o /32 non ha indirizzi da assegnare.
 - **Relay** con `ip helper-address` sull'interfaccia del router: le richieste in broadcast diventano unicast verso il server, con il *giaddr* che indica da quale rete arrivano; le risposte tornano al client.
-- **APIPA**: se nessun server risponde il client si assegna un indirizzo `169.254.x.y/16` (e `ipconfig` lo segnala).
+- **APIPA**: se nessun server risponde il client si assegna un indirizzo `169.254.x.y/16` nell'intervallo valido 169.254.1.0–169.254.254.255, diverso per ogni MAC (e `ipconfig` lo segnala).
 - `ipconfig /renew` e `/release`, `show ip dhcp binding`, `show ip dhcp pool`.
 
-### 6.7 DNS
+### 6.8 DNS
 
 Server DNS (sul Server) con record A. I terminali con un server DNS configurato risolvono i
 nomi con `nslookup` e possono usare i nomi in `ping` e `tracert`; anche router e switch li usano
 con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del server*, servizio spento.
 
-### 6.8 RIP v1 e v2
+### 6.9 RIP v1 e v2
 
-- `router rip` con `network` (classful), `version 1|2`, `passive-interface`, `[no] auto-summary`, `redistribute static`, `default-information originate`.
+- `router rip` con `network` (classful), `version 1|2`, `passive-interface`, `[no] auto-summary`, `redistribute static`, `redistribute connected` (annuncia anche le reti connesse non coperte dai `network`), `default-information originate`.
 - **Versione predefinita**: invia v1 e accetta v1 e v2; con `version 2` invia e accetta solo v2 (un aggiornamento di versione diversa viene ignorato, e l'evento lo dice).
 - Aggiornamenti come **RIP Response** in multicast `224.0.0.9`, UDP 520, TTL 1, con hop count (16 = infinito).
 - **Split horizon**: una rotta non si annuncia sull'interfaccia da cui è stata imparata.
@@ -413,34 +452,38 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 - Il mittente deve essere nella stessa subnet dell'interfaccia di ricezione.
 - `show ip protocols`, `show ip rip database`, `show ip route`, `clear ip route *` (riconvergenza).
 
-### 6.9 ACL
+### 6.10 ACL
 
 - **Standard** (1–99, 1300–1999, o con nome): filtrano sull'indirizzo sorgente.
 - **Estese** (100–199, 2000–2699, o con nome): protocollo `ip | icmp | udp | tcp`, sorgente e destinazione, porte con `eq | neq | lt | gt | range`, tipi ICMP (`echo`, `echo-reply`, `unreachable`, `time-exceeded`).
 - Indirizzi con **wildcard mask**, `host A`, `any`. Nomi delle porte: `ftp, ssh, telnet, smtp, domain, bootps, bootpc, tftp, www, pop3, ntp, snmp, https, rip`.
 - `remark` per i commenti.
-- Valutazione in ordine, prima corrispondenza vince, **deny any implicito** alla fine. Come in IOS, un'ACL applicata ma non definita lascia passare tutto.
+- **Numeri di sequenza** come in IOS: le regole senza numero si aggiungono in fondo (ultimo numero + 10); `5 deny …` inserisce la regola prima della 10; `no 20` elimina la regola 20 (errore se non esiste); `no permit …` elimina la regola uguale; un numero già usato viene rifiutato. `show access-lists` e la `running-config` mostrano i numeri veri, e i contatori restano legati alla propria regola anche dopo una cancellazione.
+- Valutazione in ordine di sequenza, prima corrispondenza vince, **deny any implicito** alla fine. Come in IOS, un'ACL applicata ma non definita, oppure vuota (o con soli `remark`), lascia passare tutto.
+- `ip access-list standard|extended N` con un numero accetta solo numeri del tipo giusto (1-99/1300-1999 standard, 100-199/2000-2699 estese).
 - Applicazione con `ip access-group NOME in|out`; **contatori** delle corrispondenze per regola (`show access-lists`, azzerabili con `clear access-list counters`).
 
-### 6.10 NAT e PAT
+### 6.11 NAT e PAT
 
 - Interfacce marcate `ip nat inside` / `ip nat outside`.
 - **NAT statico**: `ip nat inside source static LOCALE GLOBALE` — traduzione 1:1 in entrambe le direzioni (permette anche il ping dall'esterno verso l'host interno).
 - **NAT dinamico**: `ip nat pool NOME INIZIO FINE netmask M` + `ip nat inside source list ACL pool NOME`; lo stesso host riusa il suo indirizzo, altrimenti prende il primo libero.
-- **PAT (overload)**: `... list ACL interface IF overload` oppure `... pool NOME overload`; tiene la stessa porta (o identificatore ICMP) se libera, altrimenti la prima libera da 1024 in su.
+- **PAT (overload)**: `... list ACL interface IF overload` oppure `... pool NOME overload` (il nome dell'interfaccia si può scrivere anche staccato, `g 0/1`); tiene la stessa porta (o identificatore ICMP) se libera, altrimenti la prima libera da 1024 in su; se le porte sono esaurite il pacchetto viene scartato con un messaggio chiaro.
+- Le traduzioni dinamiche non scadono a tempo: un router ne conserva al massimo 4096 (le più vecchie vengono eliminate).
 - Tabella delle traduzioni attive, `show ip nat translations`, `show ip nat statistics`, `clear ip nat translation *`.
 
-### 6.11 IPv6
+### 6.12 IPv6
 
 - **Link-local** `fe80::/64` derivato dal MAC con **EUI-64** (o impostato a mano con `link-local`).
 - Indirizzi globali statici, con `eui-64`, o automatici con **SLAAC**.
+- Gli indirizzi **link-local** valgono solo sul proprio link: ogni dispositivo ricorda da quale interfaccia ha sentito ogni vicino link-local e gli risponde da lì (ad esempio il ping al link-local del gateway da una LAN qualsiasi del router); i router non instradano mai pacchetti con sorgente o destinazione link-local.
 - `ipv6 unicast-routing` per far inoltrare i router; rotte statiche IPv6 (con next hop globale, oppure interfaccia + next hop link-local); gateway IPv6 nei terminali.
 - **Neighbor Discovery**: Neighbor Solicitation al multicast *solicited-node*, Neighbor Advertisement, neighbor cache (`show ipv6 neighbors`).
 - **SLAAC**: il terminale invia una Router Solicitation, il router risponde con un Router Advertisement con i suoi prefissi /64; il terminale si costruisce l'indirizzo con EUI-64 e usa il router come gateway.
 - ICMPv6 echo, unreachable, time exceeded; ping e traceroute IPv6 da PC e da CLI.
 - `show ipv6 interface brief`, `show ipv6 route`.
 
-### 6.12 Wi-Fi
+### 6.13 Wi-Fi
 
 - Ogni access point offre una rete (SSID, *Aperta* o *WPA2-PSK*, canale); ogni client (laptop, smartphone) ha la configurazione della rete a cui collegarsi.
 - **Associazione automatica** all'AP più vicino entro la portata (320 unità della griglia, il cerchio azzurro), con SSID e chiave corrispondenti e radio accese. Spostando i dispositivi le associazioni si aggiornano.
@@ -496,17 +539,17 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 |---------|---------|
 | `hostname NOME` | rinomina (il nome deve essere unico nella rete) |
 | `enable secret PW` / `enable password PW` | password per `enable` |
-| `banner motd #testo#` | messaggio mostrato all'apertura della console |
-| `interface NOME` / `interface range fa0/1 - 10, fa0/20` | entra nella configurazione di una o più interfacce; crea sottointerfacce e SVI; `no interface` le elimina |
-| `vlan 10` / `vlan 10,20-30` (switch) | crea VLAN ed entra in `config-vlan` (`name NOME`) |
+| `banner motd #testo#` | messaggio mostrato all'apertura della console (accetta anche la forma `^C testo ^C` scritta da `show running-config`) |
+| `interface NOME` / `interface range fa0/1 - 10, fa0/20` | entra nella configurazione di una o più interfacce; crea sottointerfacce e SVI; `no interface` le elimina (e se si era nella configurazione d'interfaccia si torna a `(config)#`) |
+| `vlan 10` / `vlan 10,20-30` (switch) | crea VLAN ed entra in `config-vlan` (`name NOME`, `no name`); `no vlan` le elimina (la 1 no) |
 | `ip route RETE MASCHERA NEXTHOP` | rotta statica |
 | `ip default-gateway IP` (switch) | gateway per la SVI di gestione |
 | `ip name-server IP` | server DNS del dispositivo |
-| `ip dhcp pool NOME` → `network RETE MASCHERA`, `default-router IP`, `dns-server IP` | pool DHCP |
+| `ip dhcp pool NOME` → `[no] network RETE MASCHERA`, `[no] default-router IP`, `[no] dns-server IP` | pool DHCP |
 | `ip dhcp excluded-address INIZIO [FINE]` | indirizzi da non assegnare |
-| `router rip` → `version`, `network`, `passive-interface`, `[no] auto-summary`, `redistribute static`, `default-information originate` | RIP |
+| `router rip` → `version`, `network`, `passive-interface`, `[no] auto-summary`, `redistribute static|connected`, `default-information originate` | RIP |
 | `access-list N permit\|deny\|remark …` | ACL numerata |
-| `ip access-list standard\|extended NOME` → `permit\|deny\|remark …` | ACL con nome |
+| `ip access-list standard\|extended NOME` → `[N] permit\|deny\|remark …`, `no N` | ACL con nome, con numeri di sequenza |
 | `ip nat pool NOME INIZIO FINE netmask M` (o `prefix-length N`) | pool NAT |
 | `ip nat inside source static LOCALE GLOBALE` | NAT statico |
 | `ip nat inside source list ACL pool NOME\|interface IF [overload]` | NAT dinamico / PAT |
@@ -523,23 +566,23 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 | `ip address IP MASCHERA` (anche `/nn`) | indirizzo IPv4 (con controllo di validità e sovrapposizione) |
 | `ip address dhcp` | indirizzo dal DHCP |
 | `ip helper-address IP` | relay DHCP |
-| `ip access-group ACL in\|out` | applica un'ACL |
+| `ip access-group ACL in\|out` | applica un'ACL (`no ip access-group` senza argomenti le toglie entrambe) |
 | `ip nat inside\|outside` | lato NAT |
 | `ipv6 address X::Y/64 [eui-64]` | indirizzo IPv6 globale |
 | `ipv6 address FE80::1 link-local` | link-local manuale |
-| `ipv6 address autoconfig` | SLAAC |
+| `[no] ipv6 address autoconfig` | SLAAC |
 | `ipv6 enable` | solo link-local |
-| `encapsulation dot1Q N` (sottointerfacce) | VLAN della sottointerfaccia |
+| `encapsulation dot1Q N [native]` (sottointerfacce) | VLAN della sottointerfaccia (`native` = senza tag); `no encapsulation dot1Q` la toglie |
 | `encapsulation hdlc\|ppp`, `clock rate N` (seriali) | accettati sulle porte seriali |
 | `switchport mode access\|trunk` | modalità della porta |
 | `switchport access vlan N` | VLAN di accesso |
 | `switchport trunk native vlan N` | VLAN nativa |
-| `switchport trunk allowed vlan all\|none\|LISTA\|add\|remove\|except LISTA` | VLAN ammesse sul trunk |
+| `switchport trunk allowed vlan all\|none\|LISTA\|add\|remove\|except LISTA` | VLAN ammesse sul trunk (le parole chiave valgono anche in maiuscolo) |
 
 ### 7.6 Comandi accettati senza effetto
 
 Per poter incollare configurazioni scritte per apparati reali, alcuni comandi sono accettati
-ma non simulati: `service …`, `username …`, `spanning-tree …`, `cdp …`, `ip routing`,
+ma non simulati: `service …`, `username …`, `spanning-tree …` (lo Spanning Tree è automatico, §6.2), `cdp …`, `ip routing`,
 `ip domain-lookup`, `ip domain-name`, `ip ssh`, `ip http`, `distance`, `timers`, `maximum-paths`
 (in RIP). `router ospf|eigrp|bgp` rispondono che il protocollo non è ancora disponibile.
 
@@ -624,7 +667,8 @@ Un progetto è un file **JSON** leggibile:
 ```
 
 - Si salva solo la **configurazione** (dispositivi, posizioni, interfacce, rotte, VLAN, DHCP, DNS, RIP, ACL, NAT, IPv6, Wi-Fi, cavi, note), non lo stato dinamico (tabelle ARP/MAC, traduzioni, pacchetti), che si ricostruisce all'apertura.
-- Il campo `format` deve essere `netpacket`; un file con `version` più recente di quella supportata viene rifiutato con un messaggio. I campi aggiunti nelle versioni successive hanno valori predefiniti, quindi i file vecchi si aprono ancora.
+- Il campo `format` deve essere `netpacket`; un file con `version` più recente di quella supportata viene rifiutato con un messaggio. I campi aggiunti nelle versioni successive hanno valori predefiniti, quindi i file vecchi si aprono ancora (anche quelli della serie 0.x).
+- All'apertura il file viene **controllato**: i cavi che puntano a dispositivi o porte inesistenti (o due cavi sulla stessa porta) vengono rimossi, i riferimenti porta↔cavo vengono ricostruiti, e i contatori di identificativi e MAC vengono portati oltre quelli già usati, così i nuovi dispositivi non sovrascrivono quelli esistenti. Una sottointerfaccia con una porta madre non valida rende il file non apribile, con un messaggio "file danneggiato".
 
 ---
 
@@ -660,24 +704,25 @@ Dipendenze: solo `serde` e `serde_json` (per il salvataggio).
 
 | Modulo | Righe | Contenuto |
 |--------|------:|-----------|
-| `lib.rs` | 20 | Esporta i moduli e i tipi principali (`Network`, `Device`, `Interface`, `Link`, `Mac`, `Ipv4Cidr`, …). |
+| `lib.rs` | 21 | Esporta i moduli e i tipi principali (`Network`, `Device`, `Interface`, `Link`, `Mac`, `Ipv4Cidr`, …). |
 | `addr.rs` | 275 | `Mac` (broadcast, multicast IPv4/IPv6, EUI-64, link-local, formato `xxxx.xxxx.xxxx`), `Ipv4Cidr` e `Ipv6Cidr` (rete, broadcast, maschera, `contains`, parsing), rete classful, wildcard e subnet mask, multicast solicited-node, gruppo RIP. |
-| `device.rs` | 955 | `DeviceKind` (porte, modelli, capacità), `Interface` (fisica, sottointerfaccia, SVI, wireless; IP, IPv6, ACL, NAT, DHCP client, helper, switchport), `SwitchPort` (access/trunk, tag in ingresso e uscita), configurazioni (`RipConfig`, `WifiConfig`, `DhcpPool`, rotte statiche IPv4/IPv6), `RuntimeState`, calcolo di **tabelle di routing** e *lookup* IPv4/IPv6, nomi abbreviati delle interfacce, elenchi di VLAN. |
-| `sim.rs` | 1439 | `Network`: aggiunta/rimozione dispositivi, collegamenti e scelta del cavo, stato delle porte, **ciclo a tick**, invio fisico, hub, switch e VLAN, smistamento su sottointerfacce, ricezione L3, ARP, invio e inoltro IP, ACL, errori ICMP, ping, traceroute, DHCP client/server/relay, DNS client/server, eventi, **salvataggio JSON**, validazione degli indirizzi. |
-| `packet.rs` | 508 | Tipi delle PDU (Frame, ARP, IPv4, ICMP, UDP, DHCP, DNS, RIP, IPv6, ICMPv6), costanti di ethertype e porte, `summary()` e scomposizione per **livelli OSI**. |
-| `rip.rs` | 185 | RIP: firma della configurazione, invio aggiornamenti con split horizon e auto-summary, ricezione e aggiornamento delle rotte, triggered update. |
-| `acl.rs` | 361 | ACL: corrispondenza indirizzo/wildcard, porte e tipi ICMP, regole, valutazione con deny implicito, parsing delle regole IOS, testo delle regole per `show`. |
-| `nat.rs` | 190 | NAT: configurazione (statico, pool, regole), traduzioni inside→outside e outside→inside, PAT con scelta della porta, proxy ARP degli indirizzi globali. |
-| `ipv6.rs` | 337 | IPv6: invio e inoltro, Neighbor Discovery, Router Solicitation/Advertisement, SLAAC, ICMPv6 echo ed errori, ping6 e traceroute6. |
+| `device.rs` | 1001 | `DeviceKind` (porte, modelli, capacità), `Interface` (fisica, sottointerfaccia, SVI, wireless; IP, IPv6, ACL, NAT, DHCP client, helper, switchport), `SwitchPort` (access/trunk, tag in ingresso e uscita), configurazioni (`RipConfig`, `WifiConfig`, `DhcpPool`, rotte statiche IPv4/IPv6), `RuntimeState`, calcolo di **tabelle di routing** e *lookup* IPv4/IPv6, nomi abbreviati delle interfacce, elenchi di VLAN. |
+| `sim.rs` | 1602 | `Network`: aggiunta/rimozione dispositivi, collegamenti e scelta del cavo, stato delle porte, **ciclo a tick** con le protezioni anti-tempesta, invio fisico, hub, switch e VLAN, smistamento su sottointerfacce (anche nativa), ricezione L3, ARP, invio e inoltro IP, ACL, errori ICMP, ping, traceroute, DHCP client/server/relay, DNS client/server, eventi, **salvataggio JSON** e controllo dei file aperti, validazione degli indirizzi. |
+| `stp.rs` | 97 | Spanning Tree semplificato: bridge ID, calcolo dell'albero, porte bloccate, `port_blocked`. |
+| `packet.rs` | 512 | Tipi delle PDU (Frame, ARP, IPv4, ICMP, UDP, DHCP, DNS, RIP, IPv6, ICMPv6), costanti di ethertype e porte, `summary()` e scomposizione per **livelli OSI**. |
+| `rip.rs` | 190 | RIP: firma della configurazione, invio aggiornamenti con split horizon e auto-summary, ricezione e aggiornamento delle rotte, triggered update. |
+| `acl.rs` | 412 | ACL: corrispondenza indirizzo/wildcard, porte e tipi ICMP, regole con numero di sequenza (inserimento ordinato, cancellazione), valutazione con deny implicito, parsing delle regole IOS, testo delle regole per `show`. |
+| `nat.rs` | 198 | NAT: configurazione (statico, pool, regole), traduzioni inside→outside e outside→inside, PAT con scelta della porta, proxy ARP degli indirizzi globali. |
+| `ipv6.rs` | 345 | IPv6: invio e inoltro, Neighbor Discovery, Router Solicitation/Advertisement, SLAAC, ICMPv6 echo ed errori, ping6 e traceroute6. |
 | `wifi.rs` | 142 | Wi-Fi: scelta dell'AP migliore, associazioni, trasmissione radio, bridge dell'access point. |
-| `cli.rs` | 1817 | CLI IOS: `CliSession` (modalità, cronologia), prompt, abbreviazioni, help contestuale, tutti i comandi di configurazione e `show`, generazione della `running-config`. |
+| `cli.rs` | 1892 | CLI IOS: `CliSession` (modalità, cronologia), prompt, abbreviazioni, help contestuale, tutti i comandi di configurazione e `show`, generazione della `running-config`. |
 | `hostcmd.rs` | 225 | Prompt dei terminali: `ipconfig`, `ping`, `tracert`, `arp`, `nslookup`. |
-| `tests.rs` | 978 | Test di integrazione del motore (§13). |
+| `tests.rs` | 1113 | Test di integrazione del motore (§13). |
 | `examples/crea_esempio.rs` | 162 | Genera le reti di `esempi/`. |
 
 **API principale** di `Network` usata dall'interfaccia:
 `add_device`, `remove_device`, `connect` / `connect_with` / `connect_auto`, `disconnect`,
-`port_status`, `step`, `run_until_idle`, `converge`, `refresh`, `reset_runtime`, `ping` /
+`port_status`, `port_blocked`, `step`, `run_until_idle`, `converge`, `refresh`, `reset_runtime`, `ping` /
 `ping_ttl`, `traceroute`, `dhcp_request`, `dhcp_release`, `dns_resolve`, `to_json` / `from_json`;
 per i comandi testuali `CliSession::execute` e `hostcmd::run_host_command`.
 
@@ -691,23 +736,23 @@ WebGL sul web), `rfd` per le finestre di dialogo dei file; sul web `wasm-bindgen
 |--------|------:|-----------|
 | `main.rs` | 41 | Avvio desktop: finestra 1280×800 (minimo 900×600), apertura del file passato come argomento, variabile `NPT_APRI`. |
 | `lib.rs` | 90 | Esempi incorporati (`include_str!`), tema chiaro, avvio **web** (`start_web`, collegato al canvas `npt_canvas` di `index.html`) e **Android** (`android_main`, cartella dei progetti nella memoria interna). |
-| `app.rs` | 633 | `NptApp`: stato dell'applicazione (rete, strumento, selezione, modalità, zoom/pan, finestre aperte, PDU, file corrente), menu, barra di stato, scorciatoie, cambio di modalità, invio delle PDU, animazione della simulazione, colori dei protocolli, finestre *Guida rapida* e *Informazioni*. |
-| `canvas.rs` | 627 | Palette (a sinistra o in basso su telefono in verticale), area di lavoro: griglia, zoom, pan, note, copertura Wi-Fi, cavi (con il fulmine del seriale), spie delle porte, buste animate, dispositivi, tooltip, clic secondo lo strumento, finestra *Collega con un cavo*. |
-| `side.rs` | 391 | Pannello laterale: *Dettagli* (dispositivo, cavo, nota e tabelle), *Simulazione* (controlli, legenda, eventi, ispettore OSI), *PDU*. |
-| `devwin.rs` | 1486 | Finestre dei dispositivi: *Config* con tutte le sezioni e il registro dei comandi IOS equivalenti, *CLI*, *Desktop* (Configurazione IP, Prompt), *Servizi* (DHCP, DNS), console con cronologia. |
+| `app.rs` | 774 | `NptApp`: stato dell'applicazione (rete, strumento, selezione, modalità, zoom/pan, finestre aperte, PDU, file corrente), menu, barra di stato, scorciatoie, conferma delle modifiche non salvate, eliminazione sicura di dispositivi e note, cambio di modalità, invio delle PDU, animazione della simulazione, colori dei protocolli, finestre *Guida rapida* e *Informazioni*. |
+| `canvas.rs` | 642 | Palette (a sinistra o in basso su telefono in verticale), area di lavoro: griglia, zoom, pan, note, copertura Wi-Fi, cavi (con il fulmine del seriale), spie delle porte, buste animate, dispositivi, tooltip, clic secondo lo strumento, finestra *Collega con un cavo*. |
+| `side.rs` | 390 | Pannello laterale: *Dettagli* (dispositivo, cavo, nota e tabelle), *Simulazione* (controlli, legenda, eventi, ispettore OSI), *PDU*. |
+| `devwin.rs` | 1507 | Finestre dei dispositivi: *Config* con tutte le sezioni e il registro dei comandi IOS equivalenti, *CLI*, *Desktop* (Configurazione IP, Prompt), *Servizi* (DHCP, DNS), console con cronologia. |
 | `icons.rs` | 141 | Icone vettoriali originali di ogni dispositivo e simbolo del Wi-Fi, disegnati con il painter di egui. |
-| `platform.rs` | 147 | Apri/salva per piattaforma (dialoghi nativi, selettore e download nel browser, memoria interna su Android) e schermo intero. |
+| `platform.rs` | 169 | Apri/salva per piattaforma (dialoghi nativi, selettore e download nel browser, memoria interna su Android), avviso alla pagina web delle modifiche non salvate, schermo intero. |
 
 ### 11.4 Altre cartelle
 
 | Cartella / file | Contenuto |
 |-----------------|-----------|
 | `esempi/` | Le reti di esempio `.npt`. |
-| `web/` | `index.html` (canvas, schermata di caricamento, pulsante *Installa l'app*), `manifest.webmanifest` (PWA a schermo intero), `sw.js` (service worker: prima la rete, poi la cache se offline), icone. |
+| `web/` | `index.html` (canvas, schermata di caricamento, pulsante *Installa l'app*, avviso prima di chiudere con modifiche non salvate), `manifest.webmanifest` (PWA a schermo intero), `sw.js` (service worker: prima la rete senza cache HTTP, poi la cache se offline; mette in cache solo risposte valide), icone. |
 | `android/` | `AndroidManifest.xml` (NativeActivity senza codice Java, schermo intero, tutte le rotazioni) e icone `mipmap`. |
 | `assets/` | Icona SVG/ICO e file `.desktop` per Linux. |
 | `scripts/` | `build-web.sh`, `build-android.sh`, `build-macos.sh`. |
-| `.github/workflows/build.yml` | CI: test, build di tutte le piattaforme, pubblicazione della web app su GitHub Pages. |
+| `.github/workflows/build.yml` | CI: test, build di tutte le piattaforme, pubblicazione della web app su GitHub Pages, release automatica sui tag. |
 
 ---
 
@@ -730,7 +775,7 @@ dialogo dei file).
 **Dettagli degli script**
 
 - `build-web.sh`: compila la libreria per WebAssembly (senza `strip`, che serve a wasm-bindgen), genera i binding JS, ottimizza con `wasm-opt` se presente, copia pagina, manifest e icone, e scrive nel service worker una versione unica, così gli aggiornamenti invalidano la cache. Prova in locale: `python3 -m http.server 8080 --directory dist/web`.
-- `build-android.sh`: compila la libreria nativa per `arm64-v8a`, `armeabi-v7a` e `x86_64` (`ABIS="x86_64"` per una build veloce per l'emulatore), impacchetta con `aapt2`, allinea con `zipalign` e firma con la chiave di debug (creata se manca). minSdk 26, targetSdk 35; il *version code* deriva dalla versione in `npt-app/Cargo.toml`.
+- `build-android.sh`: compila la libreria nativa per `arm64-v8a`, `armeabi-v7a` e `x86_64` (`ABIS="x86_64"` per una build veloce per l'emulatore), impacchetta con `aapt2`, allinea con `zipalign` e firma. Con le variabili `ANDROID_KEYSTORE_B64` (keystore in base64), `ANDROID_KEYSTORE_PASSWORD` e `ANDROID_KEY_ALIAS` usa una **chiave di rilascio stabile**, così ogni nuova versione si installa sopra la precedente senza perdere i progetti salvati; senza, usa la chiave di debug di Android (creata se manca) e gli aggiornamenti richiedono di disinstallare l'app. minSdk 26, targetSdk 35; il *version code* deriva dalla versione in `npt-app/Cargo.toml` (2.0.0 → 20000).
 - `build-macos.sh`: compila per Apple Silicon e Intel, unisce con `lipo`, crea l'icona `.icns`, l'`Info.plist` e firma "ad hoc".
 
 **Web app**: si installa dal pulsante *Installa l'app* (Chrome, Edge, Android) o da
@@ -739,10 +784,28 @@ anche offline. Sul web si usa il renderer WebGL (glow) perché quello predefinit
 da 8192 px e non parte sui telefoni la cui GPU ne permette solo 4096.
 
 **CI** (`.github/workflows/build.yml`): a ogni push su `main`, tag `v*` e pull request esegue i
-test del motore e compila Linux (archivio `.tar.gz` con eseguibile, icona e `.desktop`),
-Windows (`npt-easy.exe`), macOS, web e Android; i file si scaricano dalla sezione *Artifacts*
-dell'esecuzione. Su `main` la web app viene pubblicata su **GitHub Pages** (attivare Pages →
-"GitHub Actions" nelle impostazioni del repository).
+test del motore e, se passano, compila tutte le piattaforme; i file si scaricano dalla sezione
+*Artifacts* dell'esecuzione:
+
+| File | Contenuto |
+|------|-----------|
+| `npt-easy-linux-x86_64.tar.gz` | eseguibile Linux (compilato su Ubuntu 22.04, così parte anche su distribuzioni con glibc meno recente), icona e file `.desktop` |
+| `npt-easy-windows-x86_64.exe` | eseguibile Windows |
+| `npt-easy-macos.zip` | `NPT easy.app` universale |
+| `npt-easy-web.zip` | la web app da pubblicare su un server statico |
+| `npt-easy-android.apk` | l'app Android |
+
+Su `main` la web app viene pubblicata su **GitHub Pages** (attivare Pages → "GitHub Actions"
+nelle impostazioni del repository).
+
+**Release.** Per pubblicare una versione:
+
+1. aggiornare `version` in `npt-app/Cargo.toml` e `npt-core/Cargo.toml`;
+2. creare e caricare il tag corrispondente: `git tag v2.0.0 && git push origin v2.0.0`;
+3. il workflow controlla che il tag corrisponda alla versione, compila tutto e crea la **release su GitHub** con i cinque file allegati e le note generate dai commit.
+
+Per firmare l'APK con una chiave stabile, aggiungere ai *secret* del repository
+`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD` e `ANDROID_KEY_ALIAS`.
 
 Note: l'APK e l'app macOS sono firmati solo "ad hoc"/debug; per Play Store e App Store
 servono le chiavi dello sviluppatore. Su macOS il primo avvio va autorizzato con
@@ -756,7 +819,7 @@ tasto destro → *Apri*.
 cargo test -p npt-core
 ```
 
-Il motore ha **45 test** (41 di integrazione in `tests.rs`, più quelli di `addr.rs` e `acl.rs`)
+Il motore ha **52 test** (48 di integrazione in `tests.rs`, più quelli di `addr.rs` e `acl.rs`)
 che costruiscono reti vere e verificano il comportamento end-to-end:
 
 - **base**: nomi unici, ping nella stessa LAN attraverso lo switch, host inesistente (timeout), subnet diversa senza gateway, hub che ripete i frame;
@@ -765,6 +828,7 @@ che costruiscono reti vere e verificano il comportamento end-to-end:
 - **servizi**: DHCP dal server sulla stessa LAN, APIPA senza server, relay con `ip helper-address`, pool del router con esclusioni, DNS e ping per nome;
 - **CLI**: configurazione con abbreviazioni, errori e help, `enable secret` e banner, router-on-a-stick e VLAN da CLI, `interface range` e pool DHCP, rotta statica e traceroute, comandi del prompt dei PC;
 - **WAN e protocolli avanzati**: dorsale seriale automatica tra router, traffico seriale senza ARP, convergenza RIPv2 su tre router, versione RIP diversa ignorata, ACL standard e ACL estesa con nome, PAT sull'interfaccia outside, NAT statico con ping in ingresso, NAT dinamico con pool, IPv6 statico e SLAAC attraverso un router;
+- **robustezza** (aggiunti nella 2.0): Spanning Tree su cavi paralleli e triangolo di switch, tempesta tra hub fermata, `no interface` con indici sempre validi e niente sotto-sottointerfacce, VLAN fuori intervallo rifiutate, numeri di sequenza delle ACL e ACL vuote, router-on-a-stick con VLAN 1 nativa, ping al proprio indirizzo, file `.npt` danneggiati riparati o rifiutati;
 - **salvataggio**: salva e ricarica senza perdite.
 
 ---
@@ -783,8 +847,11 @@ che costruiscono reti vere e verificano il comportamento end-to-end:
 ## 15. Limiti noti
 
 - Il livello 4 simula ICMP e UDP; il TCP non viaggia ancora sulla rete, quindi le regole ACL `tcp` sono accettate ma non trovano traffico.
-- RIP non ha timer periodici: riconverge quando cambia la configurazione o lo stato delle interfacce (vedi §5.3).
-- OSPF, EIGRP, BGP, STP, EtherChannel, port-security, `ip nat outside source` non sono ancora disponibili.
+- RIP non ha timer periodici: riconverge quando cambia la configurazione o lo stato delle interfacce (vedi §5.3). In RIPv1 viene annunciato il prefisso reale anche dentro una rete classful (in un vero RIPv1 la maschera non viaggia).
+- Lo Spanning Tree è semplificato: un solo albero per tutte le VLAN, nessuna BPDU, nessuna priorità configurabile, nessun PVST/RSTP (§6.2).
+- Le traduzioni NAT dinamiche non scadono a tempo (si tengono le 4096 più recenti).
+- OSPF, EIGRP, BGP, EtherChannel, port-security, `ip nat outside source` non sono ancora disponibili.
+- L'eseguibile Windows non ha ancora un'icona propria.
 - `enable secret` è salvata in chiaro nel file (non è supportata la forma cifrata `enable secret 5 …`).
 - I tempi mostrati da `ping` e `tracert` sono simbolici (`<1 ms`): il simulatore misura i tick, non i millisecondi.
 - La portata Wi-Fi è un cerchio fisso; non ci sono interferenze né differenze tra canali.
@@ -797,7 +864,7 @@ che costruiscono reti vere e verificano il comportamento end-to-end:
 2. ~~CLI IOS, VLAN, trunk, router-on-a-stick, DHCP (+relay), DNS, traceroute, finestre dispositivo~~
 3. ~~Routing dinamico: RIP v2~~
 4. ~~ACL standard ed estese, NAT/PAT~~
-5. Switch multilayer (L3), STP, EtherChannel, port-security
+5. Switch multilayer (L3), EtherChannel, port-security, STP configurabile (fatto: Spanning Tree automatico)
 6. HTTP + browser web nel Desktop, e-mail, FTP
 7. ~~Wireless (access point, laptop Wi-Fi, smartphone), IPv6, cavi seriali/fibra~~
 8. Attività con verifica automatica per il docente
