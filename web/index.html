@@ -41,6 +41,11 @@
       document.getElementById('loading').innerHTML = '<p>Impossibile avviare NPT easy: ' + e + '</p>';
     });
 
+    // Avvisa prima di chiudere o ricaricare la scheda se il progetto ha modifiche non salvate.
+    window.addEventListener('beforeunload', (e) => {
+      if (window.nptModificato) { e.preventDefault(); e.returnValue = ''; }
+    });
+
     // Funziona anche offline: il service worker tiene in cache l'applicazione.
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').catch(() => {});

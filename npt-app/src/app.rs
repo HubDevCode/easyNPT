@@ -70,6 +70,17 @@ pub struct PortDialog {
     pub cable: Option<CableKind>,
 }
 
+/// Azione che farebbe perdere le modifiche non salvate: chiede conferma prima.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    New,
+    Open,
+    Example(usize),
+    Quit,
+    #[allow(dead_code)]
+    OpenPath,
+}
+
 /// PDU creata con lo strumento "Simple PDU".
 pub struct UserPdu {
     pub src: DeviceId,
@@ -110,6 +121,20 @@ pub struct NptApp {
     show_help: bool,
     /// Pannello laterale destro visibile (sugli schermi stretti parte chiuso).
     pub show_side: Option<bool>,
+    /// Azione in attesa della conferma "scartare le modifiche?".
+    pending: Option<Pending>,
+    /// Android: progetto da aprire dopo la conferma.
+    #[allow(dead_code)]
+    pending_path: Option<PathBuf>,
+    /// La chiusura della finestra è stata confermata.
+    allow_close: bool,
+    quit_now: bool,
+}
+
+impl Default for NptApp {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NptApp {
@@ -143,6 +168,85 @@ impl NptApp {
             show_about: false,
             show_help: false,
             show_side: None,
+            pending: None,
+            pending_path: None,
+            allow_close: false,
+            quit_now: false,
+        }
+    }
+
+    /// Esegue un'azione che sostituisce il progetto, chiedendo conferma se ci sono modifiche non salvate.
+    pub fn request(&mut self, action: Pending) {
+        if self.dirty {
+            self.pending = Some(action);
+        } else {
+            self.perform(action);
+        }
+    }
+
+    fn perform(&mut self, action: Pending) {
+        match action {
+            Pending::New => self.new_file(),
+            Pending::Open => self.open_dialog(),
+            Pending::Example(i) => {
+                if let Some((name, json)) = crate::EXAMPLES.get(i) {
+                    self.load_example(name, json);
+                }
+            }
+            Pending::Quit => {
+                self.allow_close = true;
+                self.quit_now = true;
+            }
+            Pending::OpenPath => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(p) = self.pending_path.take() {
+                    self.open_path(p);
+                }
+            }
+        }
+    }
+
+    /// Finestra "Modifiche non salvate".
+    fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending else { return };
+        let mut choice = None;
+        egui::Window::new("Modifiche non salvate")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("Il progetto ha modifiche non salvate: andranno perse.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("💾 Salva prima").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("Scarta le modifiche").clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button("Annulla").clicked() {
+                        choice = Some(2);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.pending = None;
+                self.save(false);
+                if !self.dirty {
+                    self.perform(action);
+                }
+            }
+            Some(1) => {
+                self.pending = None;
+                self.dirty = false;
+                self.perform(action);
+            }
+            Some(_) => {
+                self.pending = None;
+                self.pending_path = None;
+            }
+            None => {}
         }
     }
 
@@ -185,6 +289,17 @@ impl NptApp {
         if self.net.refresh() && self.mode == Mode::Realtime {
             self.net.run_until_idle(npt_core::sim::REALTIME_MAX_TICKS);
         }
+        // Chiusura della finestra (desktop): conferma se ci sono modifiche non salvate.
+        if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Pending::Quit);
+        }
+        if self.quit_now {
+            self.quit_now = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        #[cfg(target_arch = "wasm32")]
+        platform::set_dirty_flag(self.dirty);
         self.handle_keys(&ctx);
         self.top_bar(ui);
         self.status_bar(ui);
@@ -200,6 +315,7 @@ impl NptApp {
         self.port_dialog_window(&ctx);
         self.about_window(&ctx);
         self.help_window(&ctx);
+        self.confirm_window(&ctx);
         #[cfg(target_os = "android")]
         self.files_window(&ctx);
         self.sim_animate(&ctx);
@@ -304,7 +420,8 @@ impl NptApp {
             }
             Some(Err(path)) => {
                 self.files_win = None;
-                self.open_path(path);
+                self.pending_path = Some(path);
+                self.request(Pending::OpenPath);
             }
             None => {}
         }
@@ -324,42 +441,35 @@ impl NptApp {
     // ------------------------------------------------------------------
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let (save, open, new, full) = ctx.input(|i| {
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            platform::toggle_fullscreen(ctx);
+        }
+        // Mentre si scrive in un campo (CLI, prompt, moduli) le scorciatoie non valgono:
+        // Ctrl+N nella CLI non deve cancellare il progetto.
+        if ctx.egui_wants_keyboard_input() || self.pending.is_some() {
+            return;
+        }
+        let (save, open, new) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::S),
                 i.modifiers.command && i.key_pressed(egui::Key::O),
                 i.modifiers.command && i.key_pressed(egui::Key::N),
-                i.key_pressed(egui::Key::F11),
             )
         });
-        if full {
-            platform::toggle_fullscreen(ctx);
-        }
         if save {
             self.save(false);
         }
         if open {
-            self.open_dialog();
+            self.request(Pending::Open);
         }
         if new {
-            self.new_file();
+            self.request(Pending::New);
         }
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        let (del, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::Escape)));
-        if del {
-            match self.selection.take() {
-                Some(Selection::Device(d)) => self.delete_device(d),
-                Some(Selection::Link(l)) => self.delete_link(l),
-                Some(Selection::Note(n)) => {
-                    if n < self.net.notes.len() {
-                        self.net.notes.remove(n);
-                        self.dirty = true;
-                    }
-                }
-                None => {}
-            }
+        let (del, esc) = ctx.input(|i| {
+            (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace), i.key_pressed(egui::Key::Escape))
+        });
+        if del && self.port_dialog.is_none() {
+            self.delete_selection();
         }
         if esc {
             self.set_tool(Tool::Select);
@@ -380,7 +490,44 @@ impl NptApp {
         };
     }
 
+    /// Elimina l'elemento selezionato (dispositivo, cavo o nota).
+    pub fn delete_selection(&mut self) {
+        match self.selection.take() {
+            Some(Selection::Device(d)) => self.delete_device(d),
+            Some(Selection::Link(l)) => self.delete_link(l),
+            Some(Selection::Note(n)) => self.delete_note(n),
+            None => {}
+        }
+    }
+
+    /// Elimina una nota mantenendo valida la selezione delle altre.
+    pub fn delete_note(&mut self, n: usize) {
+        if n >= self.net.notes.len() {
+            return;
+        }
+        self.net.notes.remove(n);
+        self.selection = match self.selection {
+            Some(Selection::Note(s)) if s == n => None,
+            Some(Selection::Note(s)) if s > n => Some(Selection::Note(s - 1)),
+            other => other,
+        };
+        self.dirty = true;
+    }
+
     pub fn delete_device(&mut self, d: DeviceId) {
+        // Chiude le operazioni in corso che riguardano il dispositivo.
+        if self.port_dialog.as_ref().is_some_and(|p| p.a == d || p.b == d) {
+            self.port_dialog = None;
+        }
+        if self.cable_from == Some(d) {
+            self.cable_from = None;
+        }
+        if self.pdu_from == Some(d) {
+            self.pdu_from = None;
+        }
+        if self.selection == Some(Selection::Device(d)) {
+            self.selection = None;
+        }
         let name = self.net.device_name(d);
         self.net.remove_device(d);
         self.windows.remove(&d);
@@ -482,10 +629,10 @@ impl NptApp {
                 ui.separator();
                 ui.menu_button("File", |ui| {
                     if ui.button("Nuovo            Ctrl+N").clicked() {
-                        self.new_file();
+                        self.request(Pending::New);
                     }
                     if ui.button("Apri…            Ctrl+O").clicked() {
-                        self.open_dialog();
+                        self.request(Pending::Open);
                     }
                     if ui.button("Salva            Ctrl+S").clicked() {
                         self.save(false);
@@ -494,33 +641,27 @@ impl NptApp {
                         self.save(true);
                     }
                     ui.menu_button("Esempi", |ui| {
-                        for (name, json) in crate::EXAMPLES {
+                        for (i, (name, _)) in crate::EXAMPLES.iter().enumerate() {
                             if ui.button(*name).clicked() {
-                                self.load_example(name, json);
+                                self.request(Pending::Example(i));
                             }
                         }
                     });
-                    if !cfg!(target_arch = "wasm32") {
+                    if !cfg!(any(target_arch = "wasm32", target_os = "android")) {
                         ui.separator();
                         if ui.button("Esci").clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            self.request(Pending::Quit);
                         }
                     }
                 });
                 ui.menu_button("Modifica", |ui| {
                     if ui.button("Elimina selezione   Canc").clicked() {
-                        match self.selection.take() {
-                            Some(Selection::Device(d)) => self.delete_device(d),
-                            Some(Selection::Link(l)) => self.delete_link(l),
-                            Some(Selection::Note(n)) if n < self.net.notes.len() => {
-                                self.net.notes.remove(n);
-                            }
-                            _ => {}
-                        }
+                        self.delete_selection();
                     }
                     if ui.button("Azzera tabelle ARP/MAC di tutti").clicked() {
                         self.net.reset_runtime();
                         self.pdus.clear();
+                        self.selected_event = None;
                         self.status = "Stato dinamico della rete azzerato".into();
                     }
                 });
@@ -590,7 +731,7 @@ impl NptApp {
         egui::Window::new("Informazioni").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label(RichText::new("NetPackeT — NPT easy").strong().size(18.0));
             ui.label(format!("Versione {}", env!("CARGO_PKG_VERSION")));
-            ui.label("Simulatore di reti didattico, nativo per Linux.");
+            ui.label("Simulatore di reti didattico per Linux, Windows, macOS, Android e web.");
         });
         self.show_about = open;
     }

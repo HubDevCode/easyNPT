@@ -374,10 +374,7 @@ impl NptApp {
         }
         if let Some(i) = note_clicked {
             match self.tool {
-                Tool::Delete => {
-                    self.net.notes.remove(i);
-                    self.dirty = true;
-                }
+                Tool::Delete => self.delete_note(i),
                 _ => self.selection = Some(Selection::Note(i)),
             }
         }
@@ -502,7 +499,7 @@ impl NptApp {
                 Some(a) if a == id => self.cable_from = None,
                 Some(a) => {
                     self.cable_from = None;
-                    let (da, db) = (self.net.device(a).unwrap(), self.net.device(id).unwrap());
+                    let (Some(da), Some(db)) = (self.net.device(a), self.net.device(id)) else { return };
                     let ia = da.free_iface_for(db.kind);
                     let ib = db.free_iface_for(da.kind);
                     match (ia, ib) {
@@ -515,7 +512,18 @@ impl NptApp {
     }
 
     pub fn port_dialog_window(&mut self, ctx: &egui::Context) {
+        // Se nel frattempo un dispositivo o una porta sono spariti, la finestra si chiude.
+        let valid = self.port_dialog.as_ref().is_some_and(|d| {
+            let ok = |dev: DeviceId, i: usize| self.net.device(dev).is_some_and(|x| i < x.interfaces.len());
+            ok(d.a, d.ia) && ok(d.b, d.ib)
+        });
+        if !valid {
+            self.port_dialog = None;
+            return;
+        }
         let Some(dlg) = &mut self.port_dialog else { return };
+        // Invio ed Esc valgono solo se nessun campo di testo (es. una CLI aperta) ha il focus.
+        let keys_free = !ctx.egui_wants_keyboard_input();
         let mut action: Option<bool> = None;
         egui::Window::new("Collega con un cavo")
             .collapsible(false)
@@ -572,10 +580,10 @@ impl NptApp {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Collega").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if ui.button("Collega").clicked() || (keys_free && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         action = Some(true);
                     }
-                    if ui.button("Annulla").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.button("Annulla").clicked() || (keys_free && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                         action = Some(false);
                     }
                 });

@@ -42,9 +42,7 @@ impl NptApp {
                     self.dirty = true;
                 }
                 if ui.button("🗑 Elimina nota").clicked() {
-                    self.net.notes.remove(n);
-                    self.selection = None;
-                    self.dirty = true;
+                    self.delete_note(n);
                 }
             }
             _ => {

@@ -19,11 +19,14 @@ self.addEventListener('activate', (e) => {
 // Prima la rete (così gli aggiornamenti arrivano subito), poi la cache se si è offline.
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
+  // cache: 'no-cache' evita che il browser usi un npt_app.js nuovo con un .wasm vecchio dopo un aggiornamento.
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' })
       .then((r) => {
-        const copia = r.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copia));
+        if (r.ok && r.status === 200 && r.type === 'basic') {
+          const copia = r.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copia)).catch(() => {});
+        }
         return r;
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true }))

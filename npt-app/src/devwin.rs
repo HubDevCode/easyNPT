@@ -57,6 +57,9 @@ pub struct DevWin {
     ios_log: Vec<String>,
     // Campi dei moduli
     loaded: Option<Section>,
+    /// Nome dell'interfaccia caricata nel modulo: se a quell'indice ora c'è un'altra
+    /// interfaccia (es. dopo `no interface g0/0.10`) il modulo va ricaricato.
+    loaded_iface: String,
     hostname: String,
     gateway: String,
     dns: String,
@@ -127,6 +130,7 @@ impl DevWin {
             message: None,
             ios_log: Vec::new(),
             loaded: None,
+            loaded_iface: String::new(),
             hostname: String::new(),
             gateway: String::new(),
             dns: String::new(),
@@ -191,6 +195,7 @@ impl DevWin {
             _ if d.kind.is_host() => self.nic.min(d.interfaces.len().saturating_sub(1)),
             _ => usize::MAX,
         };
+        self.loaded_iface = d.interfaces.get(i).map(|x| x.name.clone()).unwrap_or_default();
         if let Some(ifc) = d.interfaces.get(i) {
             self.if_ip = ifc.ip.map(|c| c.addr.to_string()).unwrap_or_default();
             self.if_mask = ifc.ip.map(|c| c.mask().to_string()).unwrap_or_default();
@@ -306,7 +311,11 @@ impl NptApp {
 
     fn config_tab(&mut self, ui: &mut egui::Ui, id: DeviceId, w: &mut DevWin) {
         let d = self.net.devices[&id].clone();
-        if w.loaded != Some(w.section) {
+        let iface_changed = match w.section {
+            Section::Iface(i) => d.interfaces.get(i).map(|x| x.name.as_str()) != Some(w.loaded_iface.as_str()),
+            _ => false,
+        };
+        if w.loaded != Some(w.section) || iface_changed {
             w.message = None;
             w.load(&self.net, id);
         }
@@ -930,7 +939,11 @@ impl NptApp {
                         } else {
                             w.if_mask.trim().to_string()
                         };
-                        let mask = mask.parse::<u32>().map(|m| Ipv4Addr::from(m).to_string()).unwrap_or(mask);
+                        // "24" e "/24" diventano 255.255.255.0, come nella configurazione dei PC.
+                        let mask = match (mask.contains('.'), w.if_ip.trim().parse::<Ipv4Addr>()) {
+                            (false, Ok(ip)) => parse_mask(&mask, ip).map(|p| npt_core::addr::prefix_to_mask(p).to_string()).unwrap_or(mask),
+                            _ => mask,
+                        };
                         cmds.push(format!("ip address {} {}", w.if_ip.trim(), mask));
                     }
                 }
@@ -974,7 +987,11 @@ impl NptApp {
                 cmds.push("exit".into());
                 w.run_ios(&mut self.net, id, &cmds);
             } else {
-                let r = apply_host_ip(&mut self.net, id, i, &w.if_ip, &w.if_mask);
+                let r = check_host_ip(&self.net, id, &w.if_ip, &w.if_mask).map(|ip| {
+                    let ifc = &mut self.net.device_mut(id).unwrap().interfaces[i];
+                    ifc.ip = ip;
+                    ifc.dhcp_client = false;
+                });
                 w.message = Some(match r {
                     Ok(()) => (true, "Configurazione applicata".into()),
                     Err(e) => (false, e),
@@ -996,6 +1013,8 @@ impl NptApp {
         if let Some(line) = submitted {
             let echo = if w.cli.mode == CliMode::EnablePassword { String::new() } else { line.clone() };
             let out = w.cli.execute(&mut self.net, id, &line);
+            // La configurazione può essere cambiata: i moduli di Config si ricaricano.
+            w.loaded = None;
             w.cli_con.log.push_str(&format!("{prompt}{echo}\n"));
             if !out.is_empty() {
                 w.cli_con.log.push_str(&out);
@@ -1170,10 +1189,9 @@ impl NptApp {
             ui.end_row();
         });
         if ui.button("✔ Applica").clicked() {
-            let r = (|| -> Result<(), String> {
-                if !w.ipc_dhcp {
-                    apply_host_ip(&mut self.net, id, nic, &w.if_ip, &w.if_mask)?;
-                }
+            let r = (|| -> Result<Option<String>, String> {
+                // Prima si controllano tutti i campi, poi si applica tutto insieme.
+                let ip = if w.ipc_dhcp { None } else { Some(check_host_ip(&self.net, id, &w.if_ip, &w.if_mask)?) };
                 let gw = parse_opt_ip(&w.gateway, "gateway")?;
                 let dns = parse_opt_ip(&w.dns, "server DNS")?;
                 let mut v6 = Vec::new();
@@ -1186,6 +1204,10 @@ impl NptApp {
                     g => Some(g.parse::<std::net::Ipv6Addr>().map_err(|_| format!("gateway IPv6 non valido: {g}"))?),
                 };
                 let d = self.net.device_mut(id).unwrap();
+                if let Some(ip) = ip {
+                    d.interfaces[nic].ip = ip;
+                    d.interfaces[nic].dhcp_client = false;
+                }
                 if !w.ipc_dhcp {
                     d.gateway = gw;
                     d.dns_server = dns;
@@ -1202,13 +1224,14 @@ impl NptApp {
                 }
                 if let (Some(g), Some(ip), false) = (gw, d.interfaces[nic].ip, w.ipc_dhcp) {
                     if !ip.contains(g) {
-                        return Err(format!("Attenzione: il gateway {g} non è nella rete {}", ip.as_network()));
+                        return Ok(Some(format!("Configurazione applicata, ma attenzione: il gateway {g} non è nella rete {}", ip.as_network())));
                     }
                 }
-                Ok(())
+                Ok(None)
             })();
             w.message = Some(match r {
-                Ok(()) => (true, "Configurazione applicata".into()),
+                Ok(Some(warn)) => (false, warn),
+                Ok(None) => (true, "Configurazione applicata".into()),
                 Err(e) => (false, e),
             });
             self.dirty = true;
@@ -1448,11 +1471,11 @@ fn parse_mask(mask: &str, ip: Ipv4Addr) -> Result<u8, String> {
     mask_to_prefix(dotted)
 }
 
-fn apply_host_ip(net: &mut Network, id: DeviceId, i: usize, ip: &str, mask: &str) -> Result<(), String> {
+/// Controlla l'indirizzo statico di un terminale senza applicarlo (vuoto = nessun indirizzo).
+fn check_host_ip(net: &Network, id: DeviceId, ip: &str, mask: &str) -> Result<Option<Ipv4Cidr>, String> {
     let ip = ip.trim();
     if ip.is_empty() {
-        net.device_mut(id).unwrap().interfaces[i].ip = None;
-        return Ok(());
+        return Ok(None);
     }
     let addr: Ipv4Addr = ip.parse().map_err(|_| format!("IP non valido: {ip}"))?;
     let cidr = Ipv4Cidr::new(addr, parse_mask(mask, addr)?);
@@ -1460,10 +1483,7 @@ fn apply_host_ip(net: &mut Network, id: DeviceId, i: usize, ip: &str, mask: &str
     if let Some(d) = net.devices.values().find(|d| d.id != id && d.interfaces.iter().any(|x| x.ip.map(|c| c.addr) == Some(addr))) {
         return Err(format!("{addr} è già usato da {}", d.name));
     }
-    let d = net.device_mut(id).unwrap();
-    d.interfaces[i].ip = Some(cidr);
-    d.interfaces[i].dhcp_client = false;
-    Ok(())
+    Ok(Some(cidr))
 }
 
 fn build_pool(w: &DevWin) -> Result<DhcpPool, String> {

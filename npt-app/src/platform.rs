@@ -121,9 +121,31 @@ pub fn download(text: &str, name: &str) -> Result<Saved, String> {
     let a: web_sys::HtmlAnchorElement = document.create_element("a").map_err(err)?.dyn_into().map_err(|_| "elemento non valido")?;
     a.set_href(&url);
     a.set_download(name);
+    // Firefox e Safari scaricano solo da un link inserito nella pagina; l'URL si libera
+    // più tardi, altrimenti il download può essere annullato.
+    let body = document.body().ok_or("nessun body")?;
+    let _ = body.append_child(&a);
     a.click();
-    let _ = web_sys::Url::revoke_object_url(&url);
+    a.remove();
+    let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000);
     Ok(Saved { name: name.to_string(), path: None })
+}
+
+/// Comunica alla pagina se ci sono modifiche non salvate (index.html avvisa prima di chiudere la scheda).
+#[cfg(target_arch = "wasm32")]
+pub fn set_dirty_flag(dirty: bool) {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+    if LAST.with(|l| l.replace(Some(dirty))) == Some(dirty) {
+        return;
+    }
+    if let Some(w) = web_sys::window() {
+        let _ = js_sys::Reflect::set(&w, &"nptModificato".into(), &dirty.into());
+    }
 }
 
 // ----------------------------------------------------------------------
