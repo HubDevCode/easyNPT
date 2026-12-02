@@ -976,3 +976,52 @@ fn wireless_clients_join_ap_and_get_dhcp() {
     let out = crate::hostcmd::run_host_command(&mut net, laptop, "ipconfig");
     assert!(out.contains("connesso a \"Default\""), "{out}");
 }
+
+// ----------------------------------------------------------------------
+// Spanning Tree e protezione dalle tempeste di broadcast
+// ----------------------------------------------------------------------
+
+#[test]
+fn stp_blocks_parallel_links_and_triangle() {
+    let mut net = Network::new();
+    let pc1 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    let pc2 = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    let a = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    let b = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    let c = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    net.connect_auto(pc1, a).unwrap();
+    net.connect_auto(pc2, c).unwrap();
+    for _ in 0..3 {
+        net.connect_auto(a, b).unwrap();
+    }
+    net.connect_auto(b, c).unwrap();
+    net.connect_auto(c, a).unwrap();
+    set_ip(&mut net, pc1, 0, "10.0.0.1/24");
+    set_ip(&mut net, pc2, 0, "10.0.0.2/24");
+    net.ping(pc1, ip("10.0.0.2")).unwrap();
+    net.run_until_idle(crate::sim::REALTIME_MAX_TICKS);
+    assert!(net.is_idle());
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+    // 5 collegamenti tra switch, 3 switch: 3 porte bloccate.
+    assert_eq!(net.stp_blocked.len(), 3);
+    // Ping verso un indirizzo inesistente: l'ARP in broadcast termina.
+    net.ping(pc1, ip("10.0.0.99")).unwrap();
+    net.run_until_idle(crate::sim::REALTIME_MAX_TICKS);
+    assert!(net.is_idle());
+}
+
+#[test]
+fn hub_loop_storm_is_stopped() {
+    let mut net = Network::new();
+    let pc = net.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    let h1 = net.add_device(DeviceKind::Hub, [0.0, 0.0]);
+    let h2 = net.add_device(DeviceKind::Hub, [0.0, 0.0]);
+    net.connect_auto(pc, h1).unwrap();
+    net.connect_auto(h1, h2).unwrap();
+    net.connect_auto(h1, h2).unwrap();
+    set_ip(&mut net, pc, 0, "10.0.0.1/24");
+    net.ping(pc, ip("10.0.0.2")).unwrap();
+    net.run_until_idle(crate::sim::REALTIME_MAX_TICKS);
+    assert!(net.is_idle());
+    assert!(net.events.len() <= crate::sim::MAX_EVENTS);
+}

@@ -284,7 +284,14 @@ impl NptApp {
                 let d_light = (exit + 6.0 * z).min((to - from).length() * 0.35);
                 let light = from + dir * d_light;
                 let (_, proto) = self.net.port_status(ep);
-                let color = if proto == "up" { LINK_UP } else { LINK_DOWN };
+                let color = if proto != "up" {
+                    LINK_DOWN
+                } else if self.net.port_blocked(ep) {
+                    // Porta bloccata dallo Spanning Tree.
+                    Color32::from_rgb(240, 150, 30)
+                } else {
+                    LINK_UP
+                };
                 painter.circle_filled(light, 5.0 * z.sqrt(), color);
                 let perp = Vec2::new(-dir.y, dir.x);
                 let perp = if perp.y > 0.0 { -perp } else { perp };

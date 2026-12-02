@@ -10,6 +10,7 @@ pub mod nat;
 pub mod packet;
 pub mod rip;
 pub mod sim;
+pub mod stp;
 pub mod wifi;
 
 pub use addr::{Ipv4Cidr, Ipv6Cidr, Mac};

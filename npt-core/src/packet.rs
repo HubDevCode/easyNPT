@@ -285,6 +285,10 @@ pub struct Frame {
     /// Viaggia su un collegamento seriale (incapsulamento HDLC invece di Ethernet).
     #[serde(default)]
     pub hdlc: bool,
+    /// Dispositivi di livello 2 attraversati: protezione dagli anelli che lo Spanning Tree
+    /// non può bloccare (es. tra hub). Non esiste nel frame reale.
+    #[serde(skip)]
+    pub l2_hops: u8,
 }
 
 /// Un livello del modello OSI con le sue righe descrittive (per l'ispettore PDU).
@@ -301,7 +305,7 @@ fn opt_ip(v: Option<Ipv4Addr>) -> String {
 
 impl Frame {
     pub fn new(pdu_id: u64, src: Mac, dst: Mac, payload: EtherPayload) -> Self {
-        Self { pdu_id, src, dst, vlan: None, payload, hdlc: false }
+        Self { pdu_id, src, dst, vlan: None, payload, hdlc: false, l2_hops: 0 }
     }
 
     pub fn ethertype(&self) -> u16 {

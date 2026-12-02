@@ -20,8 +20,15 @@ pub const DEFAULT_TTL_HOST: u8 = 128;
 pub const DEFAULT_TTL_ROUTER: u8 = 255;
 /// Limite di sicurezza per le esecuzioni "bloccanti" (CLI, tempo reale).
 pub const REALTIME_MAX_TICKS: u64 = 5_000;
+/// Oltre questo numero di frame in viaggio la rete è in una tempesta di broadcast:
+/// il traffico viene fermato invece di bloccare il programma.
+pub const MAX_IN_FLIGHT: usize = 20_000;
+/// Eventi conservati nel registro (i più vecchi vengono scartati).
+pub const MAX_EVENTS: usize = 50_000;
+/// Massimo numero di hub/switch/access point che un frame può attraversare.
+pub const MAX_L2_HOPS: u8 = 32;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct Endpoint {
     pub device: DeviceId,
     pub iface: usize,
@@ -186,6 +193,9 @@ pub struct Network {
     /// Firma della configurazione RIP all'ultima convergenza.
     #[serde(skip)]
     pub(crate) rip_sig: u64,
+    /// Porte di switch bloccate dallo Spanning Tree.
+    #[serde(skip)]
+    pub(crate) stp_blocked: std::collections::BTreeSet<(DeviceId, usize)>,
 }
 
 impl Network {
@@ -403,6 +413,7 @@ impl Network {
     /// Aggiorna lo stato "di sfondo" della rete: associazioni Wi-Fi e protocolli di routing.
     /// Restituisce `true` se ha messo in viaggio dei pacchetti (es. aggiornamenti RIP).
     pub fn refresh(&mut self) -> bool {
+        self.update_l2();
         let wifi = self.update_wireless();
         let rip = self.rip_check();
         wifi || rip
@@ -422,10 +433,17 @@ impl Network {
 
     /// Avanza la simulazione di un tick.
     pub fn step(&mut self) {
+        self.update_l2();
         self.tick += 1;
         let frames = std::mem::take(&mut self.in_flight);
         for f in frames {
             self.receive(f.from, f.to, f.frame);
+        }
+        if self.in_flight.len() > MAX_IN_FLIGHT {
+            let n = self.in_flight.len();
+            let dev = self.in_flight[0].from.device;
+            self.in_flight.clear();
+            self.log(dev, EventKind::Failure, format!("tempesta di broadcast ({n} frame in viaggio): c'è un anello che lo Spanning Tree non può bloccare (es. tra hub). Traffico fermato."), None);
         }
         self.expire_pending_arp();
         if self.is_idle() {
@@ -469,7 +487,34 @@ impl Network {
         }
     }
 
+    /// Aggiorna lo stato di livello 2 che dipende dalla topologia: Spanning Tree e
+    /// voci della tabella MAC che puntano a porte non più operative.
+    pub(crate) fn update_l2(&mut self) {
+        self.update_stp();
+        let down: Vec<(DeviceId, usize)> = self
+            .devices
+            .values()
+            .filter(|d| d.kind == DeviceKind::Switch && !d.state.mac_table.is_empty())
+            .flat_map(|d| {
+                d.state
+                    .mac_table
+                    .values()
+                    .filter(|p| self.port_status(Endpoint { device: d.id, iface: **p }).1 != "up")
+                    .map(move |p| (d.id, *p))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (d, p) in down {
+            if let Some(dev) = self.devices.get_mut(&d) {
+                dev.state.mac_table.retain(|_, port| *port != p);
+            }
+        }
+    }
+
     pub(crate) fn log(&mut self, device: DeviceId, kind: EventKind, info: String, frame: Option<&Frame>) {
+        if self.events.len() >= MAX_EVENTS {
+            self.events.drain(..MAX_EVENTS / 5);
+        }
         self.events.push(SimEvent { tick: self.tick, device, kind, info, frame: frame.cloned() });
     }
 
@@ -710,6 +755,13 @@ impl Network {
             self.log(dev_id, EventKind::Dropped, format!("{short} non è collegata"), Some(&frame));
             return;
         };
+        if self.devices[&dev_id].kind.is_l2() {
+            frame.l2_hops = frame.l2_hops.saturating_add(1);
+            if frame.l2_hops > MAX_L2_HOPS {
+                self.log(dev_id, EventKind::Dropped, "il frame gira in un anello di livello 2 (es. tra hub): scartato".into(), Some(&frame));
+                return;
+            }
+        }
         let from = Endpoint { device: dev_id, iface };
         let link = &self.links[&link_id];
         let to = link.other(from);
@@ -773,6 +825,11 @@ impl Network {
     }
 
     pub(crate) fn switch_receive(&mut self, to: Endpoint, mut frame: Frame) {
+        if self.port_blocked(to) {
+            let short = short_iface_name(&self.devices[&to.device].interfaces[to.iface].name);
+            self.log(to.device, EventKind::Dropped, format!("{short} bloccata dallo Spanning Tree"), Some(&frame));
+            return;
+        }
         let dev = self.devices.get_mut(&to.device).unwrap();
         let port = dev.interfaces[to.iface].switchport.clone();
         let Some(vlan) = port.ingress_vlan(frame.vlan) else {
@@ -825,7 +882,12 @@ impl Network {
                     .iter()
                     .enumerate()
                     .filter(|(i, p)| {
-                        Some(*i) != ingress && p.is_physical() && p.link.is_some() && p.enabled && p.switchport.carries(vlan)
+                        Some(*i) != ingress
+                            && p.is_physical()
+                            && p.link.is_some()
+                            && p.enabled
+                            && p.switchport.carries(vlan)
+                            && !self.stp_blocked.contains(&(dev_id, *i))
                     })
                     .map(|(i, _)| i)
                     .collect();
