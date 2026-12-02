@@ -810,13 +810,17 @@ impl Network {
         let d = self.devices.get_mut(&dev).unwrap();
         // Come in IOS, un'ACL applicata ma non definita lascia passare tutto.
         let Some(acl) = d.acls.get(&name) else { return true };
+        if acl.is_empty() {
+            return true;
+        }
         let (ok, rule) = acl.check(p);
-        if let Some(r) = rule {
-            *d.state.acl_hits.entry((name.clone(), r)).or_insert(0) += 1;
+        let seq = rule.map(|r| acl.seq(r));
+        if let Some(s) = seq {
+            *d.state.acl_hits.entry((name.clone(), s as usize)).or_insert(0) += 1;
         }
         if !ok {
             let why = match rule {
-                Some(r) => format!("ACL {name} ({dir}): bloccato dalla regola {}", (r + 1) * 10),
+                Some(_) => format!("ACL {name} ({dir}): bloccato dalla regola {}", seq.unwrap_or(0)),
                 None => format!("ACL {name} ({dir}): bloccato dal deny implicito"),
             };
             self.log(dev, EventKind::Dropped, why, Some(frame));

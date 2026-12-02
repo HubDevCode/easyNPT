@@ -4,7 +4,7 @@
 //! contestuale con `?`, `do` nelle modalità di configurazione e `no` per
 //! annullare i comandi.
 
-use crate::acl::{numbered_kind, parse_rule, Acl};
+use crate::acl::{numbered_kind, parse_rule, Acl, AclRule};
 use crate::addr::{classful_network, is_link_local6, mask_to_prefix, Ipv4Cidr, Ipv6Cidr};
 use crate::device::{
     expand_iface_name, format_vlan_list, parse_vlan_list, short_iface_name, DeviceId, DhcpPool, IfaceKind, PortMode,
@@ -73,6 +73,11 @@ fn parse_ip(s: &str) -> Result<Ipv4Addr, String> {
 }
 
 /// Accetta una maschera puntata o `/nn`.
+/// Numero di VLAN valido (1-4094).
+fn vlan_id(s: &str) -> Result<u16, String> {
+    s.parse().ok().filter(|v| (1..=4094).contains(v)).ok_or_else(|| format!("% VLAN non valida: {s} (1-4094)"))
+}
+
 fn parse_mask(s: &str) -> Result<u8, String> {
     if let Some(p) = s.strip_prefix('/') {
         return p.parse::<u8>().ok().filter(|p| *p <= 32).ok_or_else(|| format!("% Invalid mask: {s}"));
@@ -114,7 +119,7 @@ impl CliSession {
             CliMode::Enable => format!("{name}#"),
             CliMode::Config => format!("{name}(config)#"),
             CliMode::Iface(v) if v.len() > 1 => format!("{name}(config-if-range)#"),
-            CliMode::Iface(v) => match v.first().map(|i| d.interfaces[*i].kind) {
+            CliMode::Iface(v) => match v.first().and_then(|i| d.interfaces.get(*i)).map(|i| i.kind) {
                 Some(IfaceKind::Sub { .. }) => format!("{name}(config-subif)#"),
                 _ => format!("{name}(config-if)#"),
             },
@@ -134,6 +139,13 @@ impl CliSession {
             let ok = net.devices[&dev].enable_secret.as_deref() == Some(line.trim());
             self.mode = if ok { CliMode::Enable } else { CliMode::User };
             return if ok { String::new() } else { "% Bad secret".into() };
+        }
+        // Interfacce rimosse altrove (es. da un'altra finestra): la modalità non è più valida.
+        if let CliMode::Iface(v) = &self.mode {
+            let n = net.devices.get(&dev).map_or(0, |d| d.interfaces.len());
+            if v.iter().any(|i| *i >= n) {
+                self.mode = CliMode::Config;
+            }
         }
         let line = line.trim();
         if line.is_empty() {
@@ -504,6 +516,9 @@ impl CliSession {
             if rip.redistribute_static {
                 s.push_str(" redistribute static\n");
             }
+            if rip.redistribute_connected {
+                s.push_str(" redistribute connected\n");
+            }
             if !rip.auto_summary {
                 s.push_str(" no auto-summary\n");
             }
@@ -544,8 +559,8 @@ impl CliSession {
                 }
             } else {
                 let _ = writeln!(s, "ip access-list {} {name}", if acl.extended { "extended" } else { "standard" });
-                for r in &acl.rules {
-                    let _ = writeln!(s, " {}", r.text(acl.extended));
+                for (i, r) in acl.rules.iter().enumerate() {
+                    let _ = writeln!(s, " {} {}", acl.seq(i), r.text(acl.extended));
                 }
             }
         }
@@ -576,7 +591,10 @@ impl CliSession {
         match pick(t[0], &cmds)? {
             "hostname" => {
                 if neg {
-                    net.devices.get_mut(&dev).unwrap().name = net.devices[&dev].kind.label().to_string();
+                    let kind = net.devices[&dev].kind;
+                    net.devices.get_mut(&dev).unwrap().name = String::new();
+                    let name = net.unique_name(kind);
+                    net.devices.get_mut(&dev).unwrap().name = name;
                     return Ok(String::new());
                 }
                 let name = arg(t, 1)?;
@@ -589,13 +607,18 @@ impl CliSession {
             "interface" => {
                 if neg {
                     let name = t[1..].join("");
+                    let full = expand_iface_name(&name).unwrap_or(name);
                     let d = net.devices.get_mut(&dev).unwrap();
-                    let i = d.iface_by_name(&name).ok_or("% Invalid interface")?;
+                    let i = d.iface_by_name(&full).ok_or("% Invalid interface")?;
                     if d.interfaces[i].is_physical() {
                         return Err("% Non si può rimuovere un'interfaccia fisica".into());
                     }
-                    d.interfaces.remove(i);
-                    d.state.pending.clear();
+                    d.remove_logical_iface(i);
+                    // Gli indici delle interfacce sono cambiati: si esce dalla configurazione d'interfaccia.
+                    if matches!(self.mode, CliMode::Iface(_)) {
+                        self.mode = CliMode::Config;
+                    }
+                    net.invalidate_routing();
                     return Ok(String::new());
                 }
                 let rest = &t[1..];
@@ -618,10 +641,10 @@ impl CliSession {
                 let ids = parse_vlan_list(arg(t, 1)?).map_err(|e| format!("% {e}"))?;
                 let d = net.devices.get_mut(&dev).unwrap();
                 if neg {
+                    if ids.contains(&1) {
+                        return Err("% La VLAN 1 non può essere eliminata".into());
+                    }
                     for v in ids {
-                        if v == 1 {
-                            return Err("% La VLAN 1 non può essere eliminata".into());
-                        }
                         d.vlans.remove(&v);
                     }
                     return Ok(String::new());
@@ -652,8 +675,14 @@ impl CliSession {
                 }
                 pick(arg(t, 1)?, &["motd"])?;
                 let text = t[2..].join(" ");
-                let delim = text.chars().next().ok_or(INCOMPLETE)?;
-                let inner: String = text.chars().skip(1).take_while(|c| *c != delim).collect();
+                // Il delimitatore è il primo carattere, oppure "^C" come lo scrive show running-config.
+                let (delim, body): (String, &str) = if let Some(rest) = text.strip_prefix("^C") {
+                    ("^C".into(), rest)
+                } else {
+                    let c = text.chars().next().ok_or(INCOMPLETE)?;
+                    (c.to_string(), &text[c.len_utf8()..])
+                };
+                let inner = body.split(delim.as_str()).next().unwrap_or("").trim().to_string();
                 d.banner = Some(inner);
                 Ok(String::new())
             }
@@ -696,7 +725,7 @@ impl CliSession {
                     return Ok(String::new());
                 }
                 let rule = parse_rule(extended, &t[2..])?;
-                d.acls.entry(name).or_insert_with(|| Acl { extended, rules: vec![] }).rules.push(rule);
+                d.acls.entry(name).or_insert_with(|| Acl { extended, rules: vec![] }).insert(None, rule)?;
                 Ok(String::new())
             }
             "ipv6" => {
@@ -759,7 +788,7 @@ impl CliSession {
             if kind != crate::DeviceKind::Switch {
                 return Err("% Invalid interface".into());
             }
-            let vlan: u16 = v.parse().map_err(|_| "% Invalid interface")?;
+            let vlan: u16 = v.parse().ok().filter(|v| (1..=4094).contains(v)).ok_or("% VLAN non valida (1-4094)")?;
             let mac = net.alloc_mac();
             return Ok(net.devices.get_mut(&dev).unwrap().ensure_svi(vlan, mac));
         }
@@ -769,6 +798,9 @@ impl CliSession {
             }
             let d = net.devices.get_mut(&dev).unwrap();
             let p = d.iface_by_name(parent).ok_or("% Invalid interface")?;
+            if !d.interfaces[p].is_physical() || d.interfaces[p].is_serial() {
+                return Err("% Una sottointerfaccia si crea solo su una porta Ethernet fisica (es. g0/0.10)".into());
+            }
             let n: u32 = num.parse().map_err(|_| "% Invalid interface")?;
             return Ok(d.ensure_subinterface(p, n));
         }
@@ -809,7 +841,11 @@ impl CliSession {
                 let name = arg(t, 2)?.to_string();
                 if neg {
                     d.acls.remove(&name);
+                    d.state.acl_hits.retain(|(n, _), _| *n != name);
                     return Ok(String::new());
+                }
+                if numbered_kind(&name).is_some_and(|e| e != extended) || (name.parse::<u32>().is_ok() && numbered_kind(&name).is_none()) {
+                    return Err(format!("% Il numero {name} non è valido per un'ACL {}", if extended { "estesa (100-199, 2000-2699)" } else { "standard (1-99, 1300-1999)" }));
                 }
                 if let Some(existing) = d.acls.get(&name) {
                     if existing.extended != extended {
@@ -926,6 +962,11 @@ impl CliSession {
                             if !kind.is_router() {
                                 return Err(INVALID.into());
                             }
+                            if neg && t.len() <= 2 {
+                                d.interfaces[i].acl_in = None;
+                                d.interfaces[i].acl_out = None;
+                                continue;
+                            }
                             let name = arg(t, 2)?.to_string();
                             let dir = t.get(3).map(|x| pick(x, &["in", "out"])).transpose()?.unwrap_or("in");
                             let slot = if dir == "in" { &mut d.interfaces[i].acl_in } else { &mut d.interfaces[i].acl_out };
@@ -975,6 +1016,7 @@ impl CliSession {
                         "enable" => ifc.ipv6_enabled = !neg,
                         "address" if neg => {
                             match t.get(2) {
+                                Some(x) if x.to_ascii_lowercase().starts_with("auto") => {}
                                 Some(x) => {
                                     let c: Ipv6Cidr = x.parse().map_err(|e| format!("% {e}"))?;
                                     ifc.ipv6.retain(|a| a.addr != c.addr);
@@ -1033,7 +1075,7 @@ impl CliSession {
                         return Err("% Configura l'incapsulamento su una sottointerfaccia (es. interface g0/0.10)".into());
                     }
                     pick(arg(t, 1)?, &["dot1q"])?;
-                    let v: u16 = arg(t, 2)?.parse().map_err(|_| INVALID)?;
+                    let v = if neg { 0 } else { vlan_id(arg(t, 2)?)? };
                     if let IfaceKind::Sub { parent, .. } = d.interfaces[i].kind {
                         d.interfaces[i].kind = IfaceKind::Sub { parent, vlan: if neg { 0 } else { v } };
                     }
@@ -1068,14 +1110,19 @@ impl CliSession {
                         }
                         "trunk" => match pick(arg(t, 2)?, &["native", "allowed", "encapsulation"])? {
                             "native" => {
-                                sp.native_vlan = if neg { 1 } else { arg(t, 4)?.parse().map_err(|_| INVALID)? };
+                                if !neg {
+                                    pick(arg(t, 3)?, &["vlan"])?;
+                                }
+                                sp.native_vlan = if neg { 1 } else { vlan_id(arg(t, 4)?)? };
                             }
                             "allowed" => {
                                 if neg {
                                     sp.allowed = None;
                                 } else {
-                                    let spec = arg(t, 4)?;
-                                    match spec.to_ascii_lowercase().as_str() {
+                                    let spec_raw = arg(t, 4)?;
+                                    let spec = spec_raw.to_ascii_lowercase();
+                                    let spec = spec.as_str();
+                                    match spec {
                                         "all" => sp.allowed = None,
                                         "none" => sp.allowed = Some(vec![]),
                                         "add" | "remove" | "except" => {
@@ -1090,7 +1137,7 @@ impl CliSession {
                                             cur.dedup();
                                             sp.allowed = if cur.len() == 4094 { None } else { Some(cur) };
                                         }
-                                        _ => sp.allowed = Some(parse_vlan_list(spec).map_err(|e| format!("% {e}"))?),
+                                        _ => sp.allowed = Some(parse_vlan_list(spec_raw).map_err(|e| format!("% {e}"))?),
                                     }
                                 }
                             }
@@ -1166,8 +1213,10 @@ impl CliSession {
             }
             "auto-summary" => rip.auto_summary = !neg,
             "redistribute" => {
-                pick(arg(t, 1)?, &["static", "connected"])?;
-                rip.redistribute_static = !neg;
+                match pick(arg(t, 1)?, &["static", "connected"])? {
+                    "static" => rip.redistribute_static = !neg,
+                    _ => rip.redistribute_connected = !neg,
+                }
             }
             "default-information" => {
                 pick(arg(t, 1)?, &["originate"])?;
@@ -1181,20 +1230,30 @@ impl CliSession {
     fn acl_cmd(&mut self, net: &mut Network, dev: DeviceId, name: &str, extended: bool, t: &[&str]) -> Res {
         let d = net.devices.get_mut(&dev).unwrap();
         let acl = d.acls.entry(name.to_string()).or_insert_with(|| Acl { extended, rules: vec![] });
-        // "no 20" elimina la regola con quel numero di sequenza.
+        // "no 20" elimina la regola con quel numero di sequenza; "no permit ..." quella uguale.
         if t[0].eq_ignore_ascii_case("no") {
-            let seq: usize = arg(t, 1)?.parse().map_err(|_| "% Indica il numero di sequenza (es. no 20)")?;
-            let idx = (seq / 10).checked_sub(1).filter(|i| *i < acl.rules.len()).ok_or("% Regola inesistente")?;
-            acl.rules.remove(idx);
-            return Ok(String::new());
+            if let Ok(seq) = arg(t, 1)?.parse::<u32>() {
+                if !acl.remove_seq(seq) {
+                    return Err(format!("% Nessuna regola con numero di sequenza {seq}"));
+                }
+                d.state.acl_hits.retain(|(n, s), _| !(n == name && *s == seq as usize));
+                return Ok(String::new());
+            }
+            let rule = parse_rule(extended, &t[1..])?;
+            let before = acl.rules.len();
+            acl.rules.retain(|r| AclRule { seq: 0, ..r.clone() } != rule);
+            return if acl.rules.len() == before { Err("% Regola inesistente".into()) } else { Ok(String::new()) };
         }
         // Numero di sequenza iniziale facoltativo: "10 permit ...".
-        let t = if t[0].parse::<u32>().is_ok() { &t[1..] } else { t };
+        let (seq, t) = match t[0].parse::<u32>() {
+            Ok(n) => (Some(n), &t[1..]),
+            Err(_) => (None, t),
+        };
         if t.is_empty() {
             return Err(INCOMPLETE.into());
         }
         let rule = parse_rule(extended, t)?;
-        acl.rules.push(rule);
+        acl.insert(seq, rule)?;
         Ok(String::new())
     }
 
@@ -1241,14 +1300,18 @@ impl CliSession {
                             d.state.nat_table.clear();
                             return Ok(String::new());
                         }
+                        let overload = t.len() > 6 && t.last().is_some_and(|x| x.len() >= 2 && pick(x, &["overload"]).is_ok());
+                        let end = if overload { t.len() - 1 } else { t.len() };
+                        if end <= 5 {
+                            return Err(INCOMPLETE.into());
+                        }
                         let target = match pick(arg(t, 4)?, &["pool", "interface"])? {
                             "pool" => NatTarget::Pool(arg(t, 5)?.to_string()),
                             _ => {
-                                let i = d.iface_by_name(arg(t, 5)?).ok_or("% Invalid interface")?;
+                                let i = d.iface_by_name(&t[5..end].join("")).ok_or("% Invalid interface")?;
                                 NatTarget::Interface(d.interfaces[i].name.clone())
                             }
                         };
-                        let overload = t.get(6).is_some_and(|x| pick(x, &["overload"]).is_ok());
                         d.nat.rules.retain(|r| r.acl != acl);
                         d.nat.rules.push(NatRule { acl, target, overload });
                         Ok(String::new())
@@ -1259,20 +1322,28 @@ impl CliSession {
     }
 
     fn vlan_cmd(&mut self, net: &mut Network, dev: DeviceId, vlans: Vec<u16>, t: &[&str]) -> Res {
+        let (neg, t) = if t[0].eq_ignore_ascii_case("no") && t.len() > 1 { (true, &t[1..]) } else { (false, t) };
         pick(t[0], &["name"])?;
-        let name = arg(t, 1)?.to_string();
         let d = net.devices.get_mut(&dev).unwrap();
         for v in vlans {
-            d.vlans.insert(v, name.clone());
+            let name = if neg { format!("VLAN{v:04}") } else { t[1..].join("_") };
+            if name.is_empty() {
+                return Err(INCOMPLETE.into());
+            }
+            d.vlans.insert(v, name);
         }
         Ok(String::new())
     }
 
     fn dhcp_cmd(&mut self, net: &mut Network, dev: DeviceId, pool: String, t: &[&str]) -> Res {
+        let (neg, t) = if t[0].eq_ignore_ascii_case("no") && t.len() > 1 { (true, &t[1..]) } else { (false, t) };
         let cmd = pick(t[0], &["network", "default-router", "dns-server", "domain-name", "lease"])?;
         let d = net.devices.get_mut(&dev).unwrap();
         let p = d.dhcp_pools.iter_mut().find(|p| p.name == pool).ok_or("% pool inesistente")?;
         match cmd {
+            "network" if neg => p.network = None,
+            "default-router" if neg => p.default_router = None,
+            "dns-server" if neg => p.dns = None,
             "network" => {
                 let ip = parse_ip(arg(t, 1)?)?;
                 let prefix = parse_mask(arg(t, 2)?)?;
@@ -1364,7 +1435,7 @@ impl CliSession {
                 ("network", "Attiva RIP sulle interfacce della rete classful (network 10.0.0.0)"),
                 ("no", "Annulla un comando"),
                 ("passive-interface", "Non invia aggiornamenti su un'interfaccia"),
-                ("redistribute", "redistribute static: annuncia le rotte statiche"),
+                ("redistribute", "redistribute static|connected: annuncia le rotte statiche o connesse"),
                 ("version", "Versione di RIP (1 o 2)"),
             ],
             CliMode::Acl { extended: false, .. } => vec![
@@ -1715,9 +1786,10 @@ fn show_acls(net: &Network, dev: DeviceId) -> String {
         let kind = if acl.extended { "Extended" } else { "Standard" };
         let _ = writeln!(s, "{kind} IP access list {name}");
         for (i, r) in acl.rules.iter().enumerate() {
-            let hits = d.state.acl_hits.get(&(name.clone(), i)).copied().unwrap_or(0);
+            let seq = acl.seq(i);
+            let hits = d.state.acl_hits.get(&(name.clone(), seq as usize)).copied().unwrap_or(0);
             let m = if hits > 0 { format!(" ({hits} match(es))") } else { String::new() };
-            let _ = writeln!(s, "    {} {}{m}", (i + 1) * 10, r.text(acl.extended));
+            let _ = writeln!(s, "    {seq} {}{m}", r.text(acl.extended));
         }
     }
     s

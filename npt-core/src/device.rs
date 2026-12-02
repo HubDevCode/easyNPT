@@ -384,11 +384,14 @@ pub struct RipConfig {
     pub redistribute_static: bool,
     #[serde(default)]
     pub default_originate: bool,
+    /// `redistribute connected`: annuncia anche le reti connesse fuori dai `network`.
+    #[serde(default)]
+    pub redistribute_connected: bool,
 }
 
 impl Default for RipConfig {
     fn default() -> Self {
-        Self { version: None, networks: Vec::new(), passive: Vec::new(), auto_summary: true, redistribute_static: false, default_originate: false }
+        Self { version: None, networks: Vec::new(), passive: Vec::new(), auto_summary: true, redistribute_static: false, default_originate: false, redistribute_connected: false }
     }
 }
 
@@ -745,7 +748,9 @@ impl Device {
         let i = &self.interfaces[iface];
         match i.kind {
             IfaceKind::Physical => i.enabled && i.link.is_some(),
-            IfaceKind::Sub { parent, .. } => i.enabled && self.iface_up(parent),
+            IfaceKind::Sub { parent, .. } => {
+                i.enabled && self.interfaces.get(parent).is_some_and(|p| p.is_physical() && p.enabled && p.link.is_some())
+            }
             IfaceKind::Svi { vlan } => i.enabled && self.vlans.contains_key(&vlan),
             IfaceKind::Wireless => i.enabled && (self.kind == DeviceKind::AccessPoint || self.state.assoc.is_some()),
         }
@@ -799,6 +804,31 @@ impl Device {
         let mac = self.interfaces[parent].mac;
         self.interfaces.push(Interface::new(name, mac, IfaceKind::Sub { parent, vlan: 0 }, true));
         self.interfaces.len() - 1
+    }
+
+    /// Elimina una sottointerfaccia o una SVI e aggiorna gli indici delle interfacce
+    /// che seguono (genitori delle sottointerfacce, rotte RIP, pacchetti in attesa).
+    pub fn remove_logical_iface(&mut self, i: usize) -> bool {
+        if i >= self.interfaces.len() || self.interfaces[i].is_physical() {
+            return false;
+        }
+        self.interfaces.remove(i);
+        let shift = |x: usize| if x > i { x - 1 } else { x };
+        for ifc in &mut self.interfaces {
+            if let IfaceKind::Sub { parent, vlan } = ifc.kind {
+                ifc.kind = IfaceKind::Sub { parent: shift(parent), vlan };
+            }
+        }
+        let st = &mut self.state;
+        st.rip_routes.retain(|r| r.iface != i);
+        st.rip_routes.iter_mut().for_each(|r| r.iface = shift(r.iface));
+        st.pending.retain(|p| p.iface != i);
+        st.pending.iter_mut().for_each(|p| p.iface = shift(p.iface));
+        st.pending6.retain(|p| p.iface != i);
+        st.pending6.iter_mut().for_each(|p| p.iface = shift(p.iface));
+        st.mac_table.retain(|_, p| *p != i);
+        st.mac_table.values_mut().for_each(|p| *p = shift(*p));
+        true
     }
 
     /// Crea (o restituisce) l'interfaccia `VlanN` di uno switch.

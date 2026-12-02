@@ -94,6 +94,11 @@ impl Network {
                     add(r.network, (r.metric + 1).min(RIP_INFINITY));
                 }
             }
+            if rip.redistribute_connected {
+                for r in d.connected_routes().iter().filter(|r| r.kind == crate::device::RouteKind::Connected) {
+                    add(r.network, 1);
+                }
+            }
             if rip.redistribute_static {
                 for r in d.routing_table().iter().filter(|r| r.kind == crate::device::RouteKind::Static) {
                     add(r.network, 1);

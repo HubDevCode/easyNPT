@@ -764,7 +764,7 @@ fn extended_named_acl_filters_icmp_echo() {
         &mut net,
         r,
         &mut s,
-        "en\nconf t\nip access-list extended NO-PING\n deny icmp host 192.168.1.10 192.168.2.0 0.0.0.255 echo\n permit ip any any\nexit\nint g0/0\nip access-group NO-PING in\nend",
+        "en\nconf t\nip access-list extended NO-PING\n 10 deny icmp host 192.168.1.10 192.168.2.0 0.0.0.255 echo\n permit ip any any\nexit\nint g0/0\nip access-group NO-PING in\nend",
     );
     assert!(!out.contains('%'), "{out}");
     net.ping(pc0, ip("192.168.2.10")).unwrap();
@@ -775,7 +775,7 @@ fn extended_named_acl_filters_icmp_echo() {
     net.run_until_idle(200);
     assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
     let run = cli(&mut net, r, &mut s, "show run");
-    assert!(run.contains("ip access-list extended NO-PING\n deny icmp host 192.168.1.10 192.168.2.0 0.0.0.255 echo"), "{run}");
+    assert!(run.contains("ip access-list extended NO-PING\n 10 deny icmp host 192.168.1.10 192.168.2.0 0.0.0.255 echo"), "{run}");
     assert!(run.contains(" ip access-group NO-PING in"), "{run}");
 }
 
@@ -1024,4 +1024,40 @@ fn hub_loop_storm_is_stopped() {
     net.run_until_idle(crate::sim::REALTIME_MAX_TICKS);
     assert!(net.is_idle());
     assert!(net.events.len() <= crate::sim::MAX_EVENTS);
+}
+
+#[test]
+fn cli_no_interface_keeps_indices_valid() {
+    let mut net = Network::new();
+    let r = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let mut s = CliSession::new();
+    // Uscita dalla modalità d'interfaccia dopo la rimozione: nessun crash.
+    cli(&mut net, r, &mut s, "enable\nconf t\nint g0/0.10\nencapsulation dot1q 10\nint g0/0.20\nencapsulation dot1q 20\nno interface g0/0.10\nip address 10.0.0.1 255.255.255.0");
+    assert!(s.prompt(&net, r).ends_with("(config)#"));
+    let d = &net.devices[&r];
+    let i20 = d.iface_by_name("GigabitEthernet0/0.20").unwrap();
+    assert_eq!(d.interfaces[i20].kind, crate::device::IfaceKind::Sub { parent: 0, vlan: 20 });
+    // Le sotto-sottointerfacce non esistono.
+    let out = cli(&mut net, r, &mut s, "int g0/0.20.5");
+    assert!(out.contains('%'), "{out}");
+    // SVI e VLAN fuori intervallo rifiutate.
+    let sw = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    let mut s2 = CliSession::new();
+    let out = cli(&mut net, sw, &mut s2, "enable\nconf t\nint vlan 0\nint fa0/1\nswitchport trunk native vlan 9999");
+    assert!(out.matches('%').count() >= 2, "{out}");
+}
+
+#[test]
+fn acl_sequence_numbers_and_empty_acl() {
+    let mut net = Network::new();
+    let r = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let mut s = CliSession::new();
+    cli(&mut net, r, &mut s, "enable\nconf t\nip access-list extended X\n10 permit ip any any\n5 deny icmp any any\nno 10\n20 permit udp any any");
+    let acl = &net.devices[&r].acls["X"];
+    assert_eq!(acl.rules.len(), 2);
+    assert!(!acl.rules[0].permit && acl.seq(0) == 5);
+    assert_eq!(acl.seq(1), 20);
+    // ACL con solo un remark: non blocca nulla.
+    cli(&mut net, r, &mut s, "exit\nip access-list standard E\nremark solo commento");
+    assert!(net.devices[&r].acls["E"].is_empty());
 }

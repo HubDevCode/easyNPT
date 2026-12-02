@@ -222,8 +222,9 @@ impl NptApp {
                 for (name, acl) in &dev.acls {
                     ui.label(RichText::new(format!("{} {name}", if acl.extended { "Estesa" } else { "Standard" })).strong());
                     for (i, r) in acl.rules.iter().enumerate() {
-                        let hits = dev.state.acl_hits.get(&(name.clone(), i)).copied().unwrap_or(0);
-                        ui.label(RichText::new(format!("{:>3} {}  ({hits})", (i + 1) * 10, r.text(acl.extended))).monospace().size(11.5));
+                        let seq = acl.seq(i);
+                        let hits = dev.state.acl_hits.get(&(name.clone(), seq as usize)).copied().unwrap_or(0);
+                        ui.label(RichText::new(format!("{seq:>3} {}  ({hits})", r.text(acl.extended))).monospace().size(11.5));
                     }
                 }
             });

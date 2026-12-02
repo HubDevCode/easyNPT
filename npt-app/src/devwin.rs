@@ -611,8 +611,9 @@ impl NptApp {
                 }
             });
             for (i, r) in acl.rules.iter().enumerate() {
-                let hits = d.state.acl_hits.get(&(name.clone(), i)).copied().unwrap_or(0);
-                ui.label(RichText::new(format!("  {:>3} {}   ({hits} corrispondenze)", (i + 1) * 10, r.text(acl.extended))).monospace().size(11.5));
+                let seq = acl.seq(i);
+                let hits = d.state.acl_hits.get(&(name.clone(), seq as usize)).copied().unwrap_or(0);
+                ui.label(RichText::new(format!("  {seq:>3} {}   ({hits} corrispondenze)", r.text(acl.extended))).monospace().size(11.5));
             }
             ui.label(RichText::new("  (deny any implicito)").monospace().size(11.5).weak());
         }

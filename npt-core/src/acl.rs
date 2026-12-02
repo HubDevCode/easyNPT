@@ -139,6 +139,9 @@ pub struct AclRule {
     /// Riga di commento (`remark`): non filtra nulla.
     #[serde(default)]
     pub remark: Option<String>,
+    /// Numero di sequenza (10, 20, …); 0 nei file vecchi = posizione × 10.
+    #[serde(default)]
+    pub seq: u32,
 }
 
 impl AclRule {
@@ -196,6 +199,53 @@ pub struct Acl {
 }
 
 impl Acl {
+    /// Numero di sequenza della regola in posizione `i`.
+    pub fn seq(&self, i: usize) -> u32 {
+        match self.rules.get(i).map(|r| r.seq) {
+            Some(s) if s > 0 => s,
+            _ => (i as u32 + 1) * 10,
+        }
+    }
+
+    /// Dà un numero di sequenza esplicito a tutte le regole (file vecchi).
+    fn normalize(&mut self) {
+        for i in 0..self.rules.len() {
+            let s = self.seq(i);
+            self.rules[i].seq = s;
+        }
+    }
+
+    /// Inserisce una regola nella posizione data dal numero di sequenza
+    /// (senza numero: in fondo, con l'ultimo numero + 10).
+    pub fn insert(&mut self, seq: Option<u32>, mut rule: AclRule) -> Result<(), String> {
+        self.normalize();
+        let last = self.rules.last().map_or(0, |r| r.seq);
+        let seq = seq.unwrap_or(last + 10);
+        if seq == 0 {
+            return Err("% Numero di sequenza non valido".into());
+        }
+        if self.rules.iter().any(|r| r.seq == seq) {
+            return Err(format!("% Esiste già una regola con numero di sequenza {seq}"));
+        }
+        rule.seq = seq;
+        let pos = self.rules.iter().position(|r| r.seq > seq).unwrap_or(self.rules.len());
+        self.rules.insert(pos, rule);
+        Ok(())
+    }
+
+    /// Elimina la regola con quel numero di sequenza.
+    pub fn remove_seq(&mut self, seq: u32) -> bool {
+        self.normalize();
+        let before = self.rules.len();
+        self.rules.retain(|r| r.seq != seq);
+        self.rules.len() != before
+    }
+
+    /// Un'ACL senza regole (i remark non contano) lascia passare tutto, come in IOS.
+    pub fn is_empty(&self) -> bool {
+        self.rules.iter().all(|r| r.remark.is_some())
+    }
+
     /// Prima regola che corrisponde: (permesso, indice). Senza corrispondenze: "deny any" implicito.
     pub fn check(&self, p: &Ipv4Packet) -> (bool, Option<usize>) {
         match self.rules.iter().position(|r| r.matches(p)) {
@@ -280,6 +330,7 @@ pub fn parse_rule(extended: bool, t: &[&str]) -> Result<AclRule, String> {
             dst_port: None,
             icmp_type: None,
             remark: Some(t[1..].join(" ")),
+            seq: 0,
         });
     }
     let permit = match action.as_str() {
@@ -290,7 +341,7 @@ pub fn parse_rule(extended: bool, t: &[&str]) -> Result<AclRule, String> {
     let mut i = 1;
     if !extended {
         let src = parse_addr(t, &mut i, true)?;
-        return Ok(AclRule { permit, proto: AclProto::Ip, src, dst: AddrMatch::ANY, src_port: None, dst_port: None, icmp_type: None, remark: None });
+        return Ok(AclRule { permit, proto: AclProto::Ip, src, dst: AddrMatch::ANY, src_port: None, dst_port: None, icmp_type: None, remark: None, seq: 0 });
     }
     let proto = match t.get(i).ok_or("% Incomplete command.")?.to_ascii_lowercase().as_str() {
         "ip" => AclProto::Ip,
@@ -323,7 +374,7 @@ pub fn parse_rule(extended: bool, t: &[&str]) -> Result<AclRule, String> {
             return Err(format!("% Invalid input detected at '{x}'"));
         }
     }
-    Ok(AclRule { permit, proto, src, dst, src_port, dst_port, icmp_type, remark: None })
+    Ok(AclRule { permit, proto, src, dst, src_port, dst_port, icmp_type, remark: None, seq: 0 })
 }
 
 #[cfg(test)]
