@@ -142,7 +142,7 @@ impl Ipv6Cidr {
     }
 
     fn mask(&self) -> u128 {
-        if self.prefix == 0 { 0 } else { u128::MAX << (128 - self.prefix as u32) }
+        if self.prefix == 0 { 0 } else { u128::MAX << (128 - self.prefix.min(128) as u32) }
     }
 
     pub fn network(&self) -> Ipv6Addr {

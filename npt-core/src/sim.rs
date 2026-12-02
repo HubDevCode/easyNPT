@@ -659,7 +659,9 @@ impl Network {
         dev.state.dhcp = DhcpClientState::Failed;
         // Indirizzo APIPA (link-local) come fanno i sistemi operativi reali.
         let m = dev.interfaces[iface].mac.0;
-        let apipa = Ipv4Addr::new(169, 254, m[4].max(1), m[5].max(1));
+        // 169.254.1.0 - 169.254.254.255 (gli altri sono riservati), diverso per ogni MAC.
+        let n = u16::from_be_bytes([m[4], m[5]]) as u32 % (254 * 256);
+        let apipa = Ipv4Addr::new(169, 254, 1 + (n / 256) as u8, (n % 256) as u8);
         dev.interfaces[iface].ip = Some(Ipv4Cidr::new(apipa, 16));
         self.log(dev_id, EventKind::Failure, format!("DHCP fallito: assegnato APIPA {apipa}"), None);
     }
@@ -1022,6 +1024,18 @@ impl Network {
     /// Invia un pacchetto IP generato localmente, scegliendo la rotta.
     /// Se l'indirizzo sorgente è 0.0.0.0 viene usato quello dell'interfaccia d'uscita.
     pub(crate) fn send_ip(&mut self, dev_id: DeviceId, mut packet: Ipv4Packet, pdu: u64) -> bool {
+        // Pacchetto per uno dei propri indirizzi: consegna interna, senza passare dal cavo.
+        if let Some(iface) = self.devices[&dev_id].interfaces.iter().position(|i| i.ip.is_some_and(|c| c.addr == packet.dst)) {
+            if self.devices[&dev_id].iface_up(iface) {
+                if packet.src.is_unspecified() {
+                    packet.src = packet.dst;
+                }
+                let mac = self.devices[&dev_id].interfaces[iface].mac;
+                let frame = Frame::new(pdu, mac, mac, EtherPayload::Ipv4(packet.clone()));
+                self.local_deliver(Endpoint { device: dev_id, iface }, packet, &frame);
+                return true;
+            }
+        }
         match self.devices[&dev_id].lookup_route(packet.dst) {
             Some((iface, nh)) => {
                 if packet.src.is_unspecified() {
@@ -1341,6 +1355,9 @@ impl Network {
             }
             _ => {
                 if msg.server_ip != my_ip {
+                    // Il client ha scelto un altro server: l'indirizzo offerto torna libero.
+                    let mac = msg.client_mac;
+                    self.devices.get_mut(&to.device).unwrap().state.dhcp_offers.retain(|o| o.mac != mac);
                     self.log(to.device, EventKind::Dropped, "REQUEST per un altro server".into(), Some(frame));
                     return;
                 }
@@ -1476,7 +1493,78 @@ impl Network {
         if file.version > SAVE_VERSION {
             return Err(format!("file creato con una versione più recente ({})", file.version));
         }
-        Ok(file.network)
+        let mut net = file.network;
+        net.validate()?;
+        Ok(net)
+    }
+
+    /// Controlla la coerenza di una rete letta da file e ripara ciò che si può:
+    /// cavi che puntano a porte inesistenti, riferimenti incrociati, contatori.
+    fn validate(&mut self) -> Result<(), String> {
+        for (id, d) in self.devices.iter_mut() {
+            d.id = *id;
+            let n = d.interfaces.len();
+            for (i, ifc) in d.interfaces.iter().enumerate() {
+                if let IfaceKind::Sub { parent, .. } = ifc.kind {
+                    if parent >= n || parent == i || !d.interfaces[parent].is_physical() {
+                        return Err(format!("file danneggiato: {} {} ha una porta madre non valida", d.name, ifc.name));
+                    }
+                }
+            }
+        }
+        // Cavi validi: entrambe le estremità esistono e sono porte fisiche.
+        let ok = |net: &Network, ep: Endpoint| {
+            net.devices.get(&ep.device).and_then(|d| d.interfaces.get(ep.iface)).is_some_and(|i| i.is_physical())
+        };
+        let bad: Vec<LinkId> = self
+            .links
+            .iter()
+            .filter(|(id, l)| **id != l.id || !ok(self, l.a) || !ok(self, l.b) || l.a.device == l.b.device)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in bad {
+            self.links.remove(&id);
+        }
+        // Ogni porta punta al cavo che la usa davvero (e una porta ha al massimo un cavo).
+        for d in self.devices.values_mut() {
+            for ifc in &mut d.interfaces {
+                ifc.link = None;
+            }
+        }
+        let mut dup = Vec::new();
+        for l in self.links.values() {
+            for ep in [l.a, l.b] {
+                let ifc = &mut self.devices.get_mut(&ep.device).unwrap().interfaces[ep.iface];
+                if ifc.link.is_some() {
+                    dup.push(l.id);
+                } else {
+                    ifc.link = Some(l.id);
+                }
+            }
+        }
+        for id in dup {
+            if let Some(l) = self.links.remove(&id) {
+                for ep in [l.a, l.b] {
+                    let ifc = &mut self.devices.get_mut(&ep.device).unwrap().interfaces[ep.iface];
+                    if ifc.link == Some(id) {
+                        ifc.link = None;
+                    }
+                }
+            }
+        }
+        // I contatori non devono riassegnare identificativi o MAC già usati.
+        self.next_device_id = self.next_device_id.max(self.devices.keys().max().map_or(0, |m| m + 1));
+        self.next_link_id = self.next_link_id.max(self.links.keys().max().map_or(0, |m| m + 1));
+        let max_mac = self
+            .devices
+            .values()
+            .flat_map(|d| d.interfaces.iter().map(|i| i.mac.0))
+            .filter(|m| m[..2] == Mac::from_counter(0).0[..2])
+            .map(|m| u32::from_be_bytes([m[2], m[3], m[4], m[5]]))
+            .max()
+            .unwrap_or(0);
+        self.next_mac = self.next_mac.max(max_mac);
+        Ok(())
     }
 }
 

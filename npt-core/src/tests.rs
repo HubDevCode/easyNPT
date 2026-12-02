@@ -1061,3 +1061,35 @@ fn acl_sequence_numbers_and_empty_acl() {
     cli(&mut net, r, &mut s, "exit\nip access-list standard E\nremark solo commento");
     assert!(net.devices[&r].acls["E"].is_empty());
 }
+
+#[test]
+fn corrupted_file_is_repaired_or_rejected() {
+    let (mut net, a, b, _) = lan();
+    net.ping(a, ip("192.168.1.11")).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&net.to_json().unwrap()).unwrap();
+    // Cavo verso una porta inesistente e contatori all'indietro.
+    v["network"]["links"]["0"]["a"]["iface"] = 99.into();
+    v["network"]["next_device_id"] = 0.into();
+    v["network"]["next_link_id"] = 0.into();
+    let mut loaded = Network::from_json(&v.to_string()).unwrap();
+    assert!(!loaded.links.contains_key(&0));
+    let id = loaded.add_device(DeviceKind::Pc, [0.0, 0.0]);
+    assert!(loaded.devices.len() == net.devices.len() + 1, "il nuovo dispositivo non deve sovrascriverne uno");
+    loaded.ping(id, ip("192.168.1.11")).ok();
+    loaded.run_until_idle(crate::sim::REALTIME_MAX_TICKS);
+    // Porta madre non valida: file rifiutato con un messaggio.
+    let mut v: serde_json::Value = serde_json::from_str(&net.to_json().unwrap()).unwrap();
+    let ifs = v["network"]["devices"][b.to_string()]["interfaces"].as_array_mut().unwrap();
+    let mut sub = ifs[0].clone();
+    sub["kind"] = serde_json::json!({"Sub": {"parent": 42, "vlan": 10}});
+    ifs.push(sub);
+    assert!(Network::from_json(&v.to_string()).is_err());
+}
+
+#[test]
+fn device_can_reach_its_own_address() {
+    let (mut net, a, _, _) = lan();
+    net.ping(a, ip("192.168.1.10")).unwrap();
+    net.run_until_idle(100);
+    assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
+}

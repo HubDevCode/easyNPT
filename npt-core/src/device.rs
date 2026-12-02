@@ -473,7 +473,10 @@ impl DhcpPool {
     /// Indirizzi candidati in ordine.
     pub fn candidates(&self) -> Vec<Ipv4Addr> {
         let Some(net) = self.network else { return vec![] };
-        let first = u32::from(net.network()) + 1;
+        if net.prefix >= 31 {
+            return vec![];
+        }
+        let first = u32::from(net.network()).saturating_add(1);
         let last = u32::from(net.broadcast()).saturating_sub(1);
         let start = self.start.map(u32::from).unwrap_or(first).max(first);
         let max = self.max_users.unwrap_or(u32::MAX) as u64;
