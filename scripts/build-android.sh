@@ -27,12 +27,26 @@ cargo ndk $TARGETS -P 26 -o "$OUT/apk/lib" build --release -p npt-app --lib
 (cd "$OUT/apk" && zip -q -r -0 ../unaligned.apk lib)
 "$BT/zipalign" -P 16 -f 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
 
-# Chiave di debug standard di Android (creata se manca): per pubblicare sul Play Store serve una chiave propria.
-KS="$HOME/.android/debug.keystore"
-if [ ! -f "$KS" ]; then
-  mkdir -p "$(dirname "$KS")"
-  keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
-      -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+# Firma: con una chiave di rilascio stabile gli aggiornamenti si installano sopra la versione
+# precedente (senza perdere i progetti salvati). Variabili (es. secret di GitHub Actions):
+#   ANDROID_KEYSTORE_B64 (keystore in base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS
+# Senza, si usa la chiave di debug standard di Android (creata se manca).
+if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
+  KS="$OUT/release.keystore"
+  echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$KS"
+  KS_PASS="${ANDROID_KEYSTORE_PASSWORD:?manca ANDROID_KEYSTORE_PASSWORD}"
+  ALIAS="${ANDROID_KEY_ALIAS:-npteasy}"
+else
+  echo "Attenzione: firma con la chiave di debug (gli aggiornamenti richiedono di disinstallare l'app)."
+  KS="$HOME/.android/debug.keystore"
+  KS_PASS=android
+  ALIAS=androiddebugkey
+  if [ ! -f "$KS" ]; then
+    mkdir -p "$(dirname "$KS")"
+    keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
+        -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+  fi
 fi
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out dist/npt-easy.apk "$OUT/aligned.apk"
+"$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --ks-key-alias "$ALIAS" \
+    --out dist/npt-easy.apk "$OUT/aligned.apk"
 echo "APK pronto: dist/npt-easy.apk"

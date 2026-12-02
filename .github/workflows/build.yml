@@ -1,5 +1,7 @@
 # Compila NPT easy per tutte le piattaforme: Linux, Windows, macOS, web (PWA) e Android.
 # I file pronti si scaricano dalla pagina dell'esecuzione (sezione "Artifacts").
+# Con un tag vX.Y.Z (uguale alla versione in npt-app/Cargo.toml) crea anche la release su GitHub
+# con tutti i file allegati.
 name: Build
 
 on:
@@ -14,14 +16,21 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Il tag corrisponde alla versione del programma
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          V=$(grep -m1 '^version' npt-app/Cargo.toml | cut -d'"' -f2)
+          [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME diverso dalla versione $V in npt-app/Cargo.toml"; exit 1; }
       - run: cargo test -p npt-core
 
   linux:
-    runs-on: ubuntu-latest
+    needs: test
+    # Ubuntu 22.04: l'eseguibile parte anche su distribuzioni con glibc meno recente.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,16 +45,18 @@ jobs:
         with: { name: npt-easy-linux, path: npt-easy-linux-x86_64.tar.gz }
 
   windows:
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release -p npt-app --bin npt-app
-      - run: Copy-Item target/release/npt-app.exe npt-easy.exe
+      - run: Copy-Item target/release/npt-app.exe npt-easy-windows-x86_64.exe
       - uses: actions/upload-artifact@v4
-        with: { name: npt-easy-windows, path: npt-easy.exe }
+        with: { name: npt-easy-windows, path: npt-easy-windows-x86_64.exe }
 
   macos:
+    needs: test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +67,7 @@ jobs:
         with: { name: npt-easy-macos, path: dist/npt-easy-macos.zip }
 
   web:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +78,9 @@ jobs:
           V=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | grep version | cut -d'"' -f2)
           cargo install wasm-bindgen-cli --version "$V" --locked
       - run: ./scripts/build-web.sh
+      - run: (cd dist/web && zip -q -r ../../npt-easy-web.zip .)
+      - uses: actions/upload-artifact@v4
+        with: { name: npt-easy-web, path: npt-easy-web.zip }
       - uses: actions/upload-pages-artifact@v3
         with: { path: dist/web }
 
@@ -81,6 +96,7 @@ jobs:
         uses: actions/deploy-pages@v4
 
   android:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,6 +105,28 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - run: cargo install cargo-ndk --locked
+      # Chiave di firma stabile dai secret del repository (se presenti), altrimenti chiave di debug.
       - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ./scripts/build-android.sh
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      - run: mv dist/npt-easy.apk dist/npt-easy-android.apk
       - uses: actions/upload-artifact@v4
-        with: { name: npt-easy-android, path: dist/npt-easy.apk }
+        with: { name: npt-easy-android, path: dist/npt-easy-android.apk }
+
+  # Release su GitHub con tutti i file, solo per i tag vX.Y.Z.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos, web, android]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: ls -l files
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: NPT easy ${{ github.ref_name }}
+          generate_release_notes: true
+          files: files/*
