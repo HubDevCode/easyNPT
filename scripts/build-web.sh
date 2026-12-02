@@ -12,7 +12,7 @@ wasm-bindgen --target web --no-typescript --out-dir "$OUT" target/wasm32-unknown
 if command -v wasm-opt >/dev/null; then
   wasm-opt -Oz -o "$OUT/npt_app_bg.wasm" "$OUT/npt_app_bg.wasm"
 fi
-cp web/index.html web/manifest.webmanifest web/*.png "$OUT/"
+cp web/index.html web/manifest.webmanifest web/vercel.json web/*.png "$OUT/"
 VERSIONE="$(git rev-parse --short HEAD 2>/dev/null || date +%s)-$(date +%s)"
 sed "s/VERSIONE/$VERSIONE/" web/sw.js > "$OUT/sw.js"
 echo "Versione web pronta in $OUT"
