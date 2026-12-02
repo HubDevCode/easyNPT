@@ -10,6 +10,9 @@ viaggiano sui cavi e un ispettore che scompone ogni pacchetto nei livelli del mo
 Gira su **Linux, Windows, macOS, Android** e nel **browser** (web app installabile, a schermo
 intero, funzionante anche offline), con la stessa interfaccia ovunque.
 
+**Provala subito nel browser: https://easy-npt.vercel.app** · **Scarica i programmi:
+[pagina delle release](https://github.com/HubDevCode/easyNPT/releases/latest)**
+
 È un progetto originale: il comportamento della rete è implementato a partire dagli standard
 pubblici (IEEE 802.3, 802.1Q, 802.11; RFC 791, 792, 826, 2131, 1035, 2453, 3022, 4291, 4861,
 4862, …). Nomi, icone e modelli dei dispositivi sono propri del progetto.
@@ -751,7 +754,7 @@ WebGL sul web), `rfd` per le finestre di dialogo dei file; sul web `wasm-bindgen
 | `web/` | `index.html` (canvas, schermata di caricamento, pulsante *Installa l'app*, avviso prima di chiudere con modifiche non salvate), `manifest.webmanifest` (PWA a schermo intero), `sw.js` (service worker: prima la rete senza cache HTTP, poi la cache se offline; mette in cache solo risposte valide), icone. |
 | `android/` | `AndroidManifest.xml` (NativeActivity senza codice Java, schermo intero, tutte le rotazioni) e icone `mipmap`. |
 | `assets/` | Icona SVG/ICO e file `.desktop` per Linux. |
-| `scripts/` | `build-web.sh`, `build-android.sh`, `build-macos.sh`. |
+| `scripts/` | `build-web.sh`, `deploy-vercel.sh`, `build-android.sh`, `build-macos.sh`. |
 | `.github/workflows/build.yml` | CI: test, build di tutte le piattaforme, pubblicazione della web app su GitHub Pages, release automatica sui tag. |
 
 ---
@@ -766,7 +769,7 @@ Il programma non richiede software esterno per funzionare: è un solo eseguibile
 | Linux | `cargo build --release -p npt-app` | `target/release/npt-app` |
 | Windows | su Windows: `cargo build --release -p npt-app`; da Linux: `rustup target add x86_64-pc-windows-gnu` + mingw-w64, poi `cargo build --release -p npt-app --target x86_64-pc-windows-gnu` | `npt-app.exe` (senza finestra di console) |
 | macOS | su un Mac: `./scripts/build-macos.sh` (Xcode Command Line Tools) | `dist/NPT easy.app` (universale Apple Silicon + Intel) e `dist/npt-easy-macos.zip` |
-| Web (PWA) | `./scripts/build-web.sh` (target `wasm32-unknown-unknown` + `wasm-bindgen-cli` della stessa versione del `Cargo.lock`; `wasm-opt` facoltativo) | `dist/web/` da pubblicare su un qualsiasi server statico (HTTPS) |
+| Web (PWA) | `./scripts/build-web.sh` (target `wasm32-unknown-unknown` + `wasm-bindgen-cli` della stessa versione del `Cargo.lock`; `wasm-opt` facoltativo) | `dist/web/` da pubblicare su un qualsiasi server statico (HTTPS); `./scripts/deploy-vercel.sh` la ricompila e la pubblica su Vercel |
 | Android | `./scripts/build-android.sh` (Android SDK + NDK, JDK, `cargo-ndk`) | `dist/npt-easy.apk` → `adb install -r dist/npt-easy.apk` |
 
 Su Linux servono le librerie di sviluppo di `xkbcommon`, `wayland` e `gtk3` (per le finestre di
@@ -776,6 +779,7 @@ dialogo dei file).
 
 - `build-web.sh`: compila la libreria per WebAssembly (senza `strip`, che serve a wasm-bindgen), genera i binding JS, ottimizza con `wasm-opt` se presente, copia pagina, manifest e icone, e scrive nel service worker una versione unica, così gli aggiornamenti invalidano la cache. Prova in locale: `python3 -m http.server 8080 --directory dist/web`.
 - `build-android.sh`: compila la libreria nativa per `arm64-v8a`, `armeabi-v7a` e `x86_64` (`ABIS="x86_64"` per una build veloce per l'emulatore), impacchetta con `aapt2`, allinea con `zipalign` e firma. Con le variabili `ANDROID_KEYSTORE_B64` (keystore in base64), `ANDROID_KEYSTORE_PASSWORD` e `ANDROID_KEY_ALIAS` usa una **chiave di rilascio stabile**, così ogni nuova versione si installa sopra la precedente senza perdere i progetti salvati; senza, usa la chiave di debug di Android (creata se manca) e gli aggiornamenti richiedono di disinstallare l'app. minSdk 26, targetSdk 35; il *version code* deriva dalla versione in `npt-app/Cargo.toml` (2.0.0 → 20000).
+- `deploy-vercel.sh`: esegue `build-web.sh` e pubblica `dist/web` sul progetto Vercel `easy-npt` (https://easy-npt.vercel.app). Serve la CLI di Vercel (`npm i -g vercel`) con l'accesso fatto (`vercel login`); con `--anteprima` crea solo un indirizzo di prova invece di aggiornare il sito. La cartella contiene anche `vercel.json`, che evita la cache lunga su service worker, `index.html`, `npt_app.js` e `.wasm`, così gli aggiornamenti arrivano subito.
 - `build-macos.sh`: compila per Apple Silicon e Intel, unisce con `lipo`, crea l'icona `.icns`, l'`Info.plist` e firma "ad hoc".
 
 **Web app**: si installa dal pulsante *Installa l'app* (Chrome, Edge, Android) o da
