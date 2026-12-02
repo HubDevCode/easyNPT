@@ -864,8 +864,4 @@ che costruiscono reti vere e verificano il comportamento end-to-end:
 2. ~~CLI IOS, VLAN, trunk, router-on-a-stick, DHCP (+relay), DNS, traceroute, finestre dispositivo~~
 3. ~~Routing dinamico: RIP v2~~
 4. ~~ACL standard ed estese, NAT/PAT~~
-5. Switch multilayer (L3), EtherChannel, port-security, STP configurabile (fatto: Spanning Tree automatico)
-6. HTTP + browser web nel Desktop, e-mail, FTP
-7. ~~Wireless (access point, laptop Wi-Fi, smartphone), IPv6, cavi seriali/fibra~~
-8. Attività con verifica automatica per il docente
-9. Pacchetti per le distribuzioni (AppImage, Flatpak, .deb) ~~e build Windows~~ (fatti: Windows, macOS, Android, web)
+5. ~~Wireless (access point, laptop Wi-Fi, smartphone), IPv6, cavi seriali/fibra~~
