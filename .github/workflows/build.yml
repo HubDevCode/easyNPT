@@ -123,7 +123,7 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: files, merge-multiple: true }
+        with: { path: files, pattern: "npt-easy-*", merge-multiple: true }
       - run: ls -l files
       - uses: softprops/action-gh-release@v2
         with:
