@@ -458,13 +458,14 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 ### 6.10 ACL
 
 - **Standard** (1–99, 1300–1999, o con nome): filtrano sull'indirizzo sorgente.
-- **Estese** (100–199, 2000–2699, o con nome): protocollo `ip | icmp | udp | tcp`, sorgente e destinazione, porte con `eq | neq | lt | gt | range`, tipi ICMP (`echo`, `echo-reply`, `unreachable`, `time-exceeded`).
-- Indirizzi con **wildcard mask**, `host A`, `any`. Nomi delle porte: `ftp, ssh, telnet, smtp, domain, bootps, bootpc, tftp, www, pop3, ntp, snmp, https, rip`.
+- **Estese** (100–199, 2000–2699, o con nome): protocollo `ip | icmp | udp | tcp` (accettati anche `gre`, `ospf`, `eigrp`, `esp`, `ahp` e i numeri 0–255, ma nel simulatore non c'è quel traffico), sorgente e destinazione, porte con `eq | neq | lt | gt | range`, tipi ICMP (`echo`, `echo-reply`, `unreachable`, `time-exceeded`, `redirect`, `source-quench`, `parameter-problem`, `timestamp-request`, …, o un numero), `established` e `log` accettati.
+- Indirizzi con **wildcard mask**, `host A`, `any`. Nomi delle porte come in Packet Tracer: `echo, discard, daytime, chargen, ftp-data, ftp, ssh, telnet, smtp, time, nameserver, whois, tacacs, domain, bootps, bootpc, tftp, gopher, finger, www, hostname, pop2, pop3, sunrpc, ident, nntp, ntp, netbios-ns, netbios-dgm, netbios-ss, snmp, snmptrap, xdmcp, bgp, irc, dnsix, mobile-ip, https, isakmp, exec, biff, login, who, cmd, syslog, lpd, talk, rip, uucp, klogin, kshell`.
+- **Errori spiegati**: se manca il protocollo (`access-list 110 deny 192.168.1.2 …`) il `^` va sotto l'indirizzo e compare un esempio corretto; se manca la wildcard, se un'ACL standard riceve anche la destinazione, se la porta non esiste, il messaggio dice cosa scrivere. Una **subnet mask scritta al posto della wildcard** (`192.168.1.0 255.255.255.0`) viene accettata come in IOS, ma con un avviso che indica la wildcard giusta (`0.0.0.255`); lo stesso per `255.255.255.255` (equivale ad `any`).
 - `remark` per i commenti.
 - **Numeri di sequenza** come in IOS: le regole senza numero si aggiungono in fondo (ultimo numero + 10); `5 deny …` inserisce la regola prima della 10; `no 20` elimina la regola 20 (errore se non esiste); `no permit …` elimina la regola uguale; un numero già usato viene rifiutato. `show access-lists` e la `running-config` mostrano i numeri veri, e i contatori restano legati alla propria regola anche dopo una cancellazione.
 - Valutazione in ordine di sequenza, prima corrispondenza vince, **deny any implicito** alla fine. Come in IOS, un'ACL applicata ma non definita, oppure vuota (o con soli `remark`), lascia passare tutto.
 - `ip access-list standard|extended N` con un numero accetta solo numeri del tipo giusto (1-99/1300-1999 standard, 100-199/2000-2699 estese).
-- Applicazione con `ip access-group NOME in|out`; **contatori** delle corrispondenze per regola (`show access-lists`, azzerabili con `clear access-list counters`).
+- Applicazione con `ip access-group NOME in|out` (avviso se l'ACL non esiste ancora); **contatori** delle corrispondenze per regola (`show access-lists [NOME]`, azzerabili con `clear access-list counters`); `show ip interface NOME` mostra quali ACL sono applicate in ingresso e in uscita.
 
 ### 6.11 NAT e PAT
 
@@ -500,12 +501,15 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 ### 7.1 Funzionalità generali
 
 - **Abbreviazioni** univoche ovunque: `conf t`, `int g0/0`, `sh ip int br`, `no sh`.
-- **Help contestuale** con `?` (anche dopo una parola parziale), con la descrizione in italiano di ogni comando.
+- **Help contestuale** con `?`, come in Packet Tracer: risponde appena si preme `?` (senza Invio) e poi lascia scritta la riga per continuare. `?` da solo elenca i comandi della modalità; dopo uno spazio elenca le parole che possono seguire (`access-list ?`, `access-list 110 deny ?`, `access-list 110 deny tcp any any eq ?`, `ip access-group 110 ?`, `show ip ?`, `interface ?`, `ip route ?`, …, con `<cr>` quando il comando è completo); attaccato a una parola elenca i comandi che iniziano così (`sh?`). Descrizioni in italiano.
+- **Tab** completa la parola che si sta scrivendo (`conf` → `configure`, `int g0/` → `int GigabitEthernet0/`).
+- **`help`** in ogni modalità: spiega come usare `?` e Tab, dice in che modalità ci si trova ed elenca i comandi disponibili.
 - **`no`** davanti a un comando lo annulla.
 - **`do`** esegue i comandi della modalità privilegiata dalle modalità di configurazione.
 - I comandi globali funzionano anche nelle sottomodalità (come su IOS).
 - `exit` risale di un livello, `end` torna alla modalità privilegiata.
-- Messaggi d'errore IOS: `% Invalid input detected.`, `% Incomplete command.`, e messaggi in italiano più espliciti dove aiutano.
+- **Filtri** sui comandi `show`: `| include TESTO`, `| exclude TESTO`, `| begin TESTO`, `| section TESTO` (es. `show running-config | include access`).
+- Messaggi d'errore IOS: il segno **`^` sotto la parola sbagliata** con `% Invalid input detected at '^' marker.`, `% Incomplete command.`, `% Ambiguous command`. Sotto, un **suggerimento in italiano** quando il comando esiste ma in un'altra modalità: `access-list` in modalità utente dice di digitare `enable` e `configure terminal`; `shutdown` in configurazione globale dice di entrare in un'interfaccia; `show` in configurazione propone `do show`; `ip access-group` fuori dall'interfaccia, `permit`/`deny` fuori da un'ACL, `network` fuori da `router rip`, `vlan` su un router, `switchport` su un router, `ip address` su una porta di switch, …; `acl` propone `access-list`.
 
 ### 7.2 Modalità e prompt
 
@@ -529,7 +533,14 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 | `ping IP\|nome` | 5 echo ICMP (IPv4 o IPv6) con `!` `.` `U` e percentuale |
 | `traceroute IP\|nome` | percorso salto per salto |
 | `show …` | vedi §7.7 |
-| `copy running-config startup-config`, `write` | conferma del salvataggio (la configurazione è sempre quella in uso) |
+| `copy running-config startup-config`, `write [memory]` | conferma del salvataggio (la configurazione è sempre quella in uso) |
+| `write terminal` | mostra la configurazione |
+| `erase startup-config`, `write erase` | risposta di IOS, con la nota che in NPT easy la configurazione si salva nel file `.npt` |
+| `help` | come usare l'help, modalità attuale e comandi disponibili |
+| `terminal length N`, `clock set …`, `undebug all` | accettati |
+| `debug …` | risponde di usare la modalità Simulazione |
+| `dir` | contenuto (simulato) della flash |
+| `telnet`, `ssh`, `connect` | rispondono che le connessioni remote non sono simulate |
 | `reload` | azzera le tabelle dinamiche del dispositivo e riconverge |
 | `clear mac address-table`, `clear arp-cache`, `clear ip arp` | svuota le tabelle |
 | `clear ip nat translation *` | svuota le traduzioni NAT |
@@ -558,7 +569,7 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 | `ip nat inside source list ACL pool NOME\|interface IF [overload]` | NAT dinamico / PAT |
 | `ipv6 unicast-routing` | inoltro IPv6 |
 | `ipv6 route PREFISSO [interfaccia] [next-hop]` | rotta statica IPv6 |
-| `line console 0` / `line vty 0 4` → `password`, `login`, `transport`, `exec-timeout`, `logging` | accettati |
+| `line console 0` / `line vty 0 4` → `password`, `login [local]`, `transport input …`, `exec-timeout`, `logging synchronous`, `access-class`, `privilege level`, `history size`, … | accettati |
 
 ### 7.5 Configurazione di interfaccia
 
@@ -569,7 +580,7 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 | `ip address IP MASCHERA` (anche `/nn`) | indirizzo IPv4 (con controllo di validità e sovrapposizione) |
 | `ip address dhcp` | indirizzo dal DHCP |
 | `ip helper-address IP` | relay DHCP |
-| `ip access-group ACL in\|out` | applica un'ACL (`no ip access-group` senza argomenti le toglie entrambe) |
+| `ip access-group ACL in\|out` | applica un'ACL (`no ip access-group` senza argomenti le toglie entrambe; avviso se l'ACL non esiste ancora) |
 | `ip nat inside\|outside` | lato NAT |
 | `ipv6 address X::Y/64 [eui-64]` | indirizzo IPv6 globale |
 | `ipv6 address FE80::1 link-local` | link-local manuale |
@@ -584,24 +595,30 @@ con `ip name-server`. Errori distinti: *dominio inesistente*, *timeout del serve
 
 ### 7.6 Comandi accettati senza effetto
 
-Per poter incollare configurazioni scritte per apparati reali, alcuni comandi sono accettati
-ma non simulati: `service …`, `username …`, `spanning-tree …` (lo Spanning Tree è automatico, §6.2), `cdp …`, `ip routing`,
-`ip domain-lookup`, `ip domain-name`, `ip ssh`, `ip http`, `distance`, `timers`, `maximum-paths`
-(in RIP). `router ospf|eigrp|bgp` rispondono che il protocollo non è ancora disponibile.
+Per poter incollare configurazioni scritte per apparati reali (e gli esercizi pensati per Packet
+Tracer), molti comandi sono accettati ma non simulati:
+
+- **globali**: `service …`, `username …`, `spanning-tree …` (lo Spanning Tree è automatico, §6.2), `cdp …`, `aaa …`, `boot …`, `clock …`, `config-register`, `crypto …` (es. `crypto key generate rsa`), `license …`, `logging …`, `login …`, `mac-address-table …`, `ntp …`, `privilege …`, `security …`, `secure …`, `snmp-server …`, `tacacs-server …`, `radius-server …`, `vtp …`; `ip routing`, `ip domain-lookup`, `ip domain-name`, `ip host`, `ip ssh`, `ip http`, `ip classless`, `ip cef`, `ip forward-protocol`, `ip default-network`, `ip tcp`, `ip ftp`, `ip subnet-zero`;
+- **interfaccia**: `speed`, `duplex`, `bandwidth`, `delay`, `mtu`, `mac-address`, `arp`, `keepalive`, `standby` (HSRP), `channel-group`, `storm-control`, `spanning-tree portfast`, `cdp`, `mdix`, `negotiation`, `load-interval`, `ip proxy-arp`, `ip mtu`, `ip ospf …`, `ip split-horizon`, `ip summary-address`, `ip redirects`, `ip unreachables`, `ip directed-broadcast`, `switchport nonegotiate`, `switchport port-security …`, `switchport voice vlan`, `switchport host` (= access);
+- **altre modalità**: `distance`, `timers`, `maximum-paths` (RIP), `state`, `shutdown` (VLAN), `option`, `lease`, `domain-name` (pool DHCP).
+
+`router ospf|eigrp|bgp` e `show ip ospf|eigrp|bgp` rispondono che il protocollo non è ancora disponibile.
 
 ### 7.7 Comandi `show`
 
 | Comando | Mostra |
 |---------|--------|
 | `show running-config` / `startup-config` | configurazione completa in formato IOS |
+| `show running-config interface NOME` | configurazione di una sola interfaccia |
 | `show version` | modello e informazioni del dispositivo |
 | `show history` | comandi digitati |
 | `show ip interface brief` | interfacce, IP, stato e protocollo |
+| `show ip interface [NOME]` | dettagli IP: indirizzo, helper, **ACL in ingresso e in uscita**, lato NAT |
 | `show interfaces [NOME]` / `show interfaces trunk` | dettaglio porte / trunk con VLAN ammesse e attive |
-| `show ip route` | tabella di routing con codici e legenda |
+| `show ip route [connected\|static\|rip]` | tabella di routing con codici e legenda (o solo un tipo di rotte) |
 | `show ip protocols` | configurazione RIP in uso |
 | `show ip rip database` | rotte RIP |
-| `show access-lists` / `show ip access-lists` | ACL con contatori |
+| `show access-lists [N]` / `show ip access-lists [N]` | ACL con contatori (tutte o una sola) |
 | `show ip nat translations` / `statistics` | NAT |
 | `show ip dhcp binding` / `pool` | lease e pool DHCP |
 | `show arp` / `show ip arp` | cache ARP |
@@ -609,6 +626,10 @@ ma non simulati: `service …`, `username …`, `spanning-tree …` (lo Spanning
 | `show vlan [brief]` | database VLAN e porte |
 | `show cdp neighbors` | vicini collegati via cavo (dispositivo, porta locale, porta remota) |
 | `show ipv6 interface brief`, `show ipv6 route`, `show ipv6 neighbors` | IPv6 |
+| `show interfaces status` / `switchport` (switch) | stato, VLAN e tipo di ogni porta / modalità access o trunk, VLAN di accesso e nativa |
+| `show spanning-tree` (switch) | bridge ID e ruolo/stato (FWD o BLK) delle porte attive |
+| `show protocols`, `show controllers` | stato delle interfacce e indirizzi / hardware e cavo delle seriali |
+| `show clock`, `show flash`, `show users`, `show privilege`, `show hosts`, `show terminal`, `show sessions`, `show vtp status` | informazioni di servizio, come in IOS |
 
 ---
 
@@ -692,7 +713,7 @@ Un progetto è un file **JSON** leggibile:
                 │ sim.rs  Network: tick, cavi, inoltro L2/L3, ARP, ICMP, DHCP, DNS, salvataggio    │
                 │ device.rs  dispositivi, interfacce, configurazione, tabelle di routing          │
                 │ packet.rs  PDU      addr.rs  MAC/IPv4/IPv6     rip.rs  acl.rs  nat.rs  ipv6.rs   │
-                │ wifi.rs   cli.rs  (IOS)   hostcmd.rs (prompt PC)                tests.rs         │
+                │ wifi.rs   cli.rs + clihelp.rs (IOS)   hostcmd.rs (prompt PC)    tests.rs         │
                 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -714,13 +735,14 @@ Dipendenze: solo `serde` e `serde_json` (per il salvataggio).
 | `stp.rs` | 97 | Spanning Tree semplificato: bridge ID, calcolo dell'albero, porte bloccate, `port_blocked`. |
 | `packet.rs` | 512 | Tipi delle PDU (Frame, ARP, IPv4, ICMP, UDP, DHCP, DNS, RIP, IPv6, ICMPv6), costanti di ethertype e porte, `summary()` e scomposizione per **livelli OSI**. |
 | `rip.rs` | 190 | RIP: firma della configurazione, invio aggiornamenti con split horizon e auto-summary, ricezione e aggiornamento delle rotte, triggered update. |
-| `acl.rs` | 412 | ACL: corrispondenza indirizzo/wildcard, porte e tipi ICMP, regole con numero di sequenza (inserimento ordinato, cancellazione), valutazione con deny implicito, parsing delle regole IOS, testo delle regole per `show`. |
+| `acl.rs` | 551 | ACL: corrispondenza indirizzo/wildcard, porte e tipi ICMP, regole con numero di sequenza (inserimento ordinato, cancellazione), valutazione con deny implicito, parsing delle regole IOS, testo delle regole per `show`. |
 | `nat.rs` | 198 | NAT: configurazione (statico, pool, regole), traduzioni inside→outside e outside→inside, PAT con scelta della porta, proxy ARP degli indirizzi globali. |
 | `ipv6.rs` | 345 | IPv6: invio e inoltro, Neighbor Discovery, Router Solicitation/Advertisement, SLAAC, ICMPv6 echo ed errori, ping6 e traceroute6. |
 | `wifi.rs` | 142 | Wi-Fi: scelta dell'AP migliore, associazioni, trasmissione radio, bridge dell'access point. |
-| `cli.rs` | 1892 | CLI IOS: `CliSession` (modalità, cronologia), prompt, abbreviazioni, help contestuale, tutti i comandi di configurazione e `show`, generazione della `running-config`. |
+| `cli.rs` | 2354 | CLI IOS: `CliSession` (modalità, cronologia), prompt, abbreviazioni, errori con il segno `^` e suggerimenti per modalità, filtri `\|`, tutti i comandi di configurazione e `show`, generazione della `running-config`. |
+| `clihelp.rs` | 1013 | Albero dei comandi per l'help contestuale (`?`) e il completamento con Tab: comandi di ogni modalità e parole successive (ACL, `ip`, `show`, interfacce, RIP, linee, …). |
 | `hostcmd.rs` | 225 | Prompt dei terminali: `ipconfig`, `ping`, `tracert`, `arp`, `nslookup`. |
-| `tests.rs` | 1113 | Test di integrazione del motore (§13). |
+| `tests.rs` | 1244 | Test di integrazione del motore (§13). |
 | `examples/crea_esempio.rs` | 162 | Genera le reti di `esempi/`. |
 
 **API principale** di `Network` usata dall'interfaccia:
@@ -823,14 +845,14 @@ tasto destro → *Apri*.
 cargo test -p npt-core
 ```
 
-Il motore ha **52 test** (48 di integrazione in `tests.rs`, più quelli di `addr.rs` e `acl.rs`)
+Il motore ha **56 test** (52 di integrazione in `tests.rs`, più quelli di `addr.rs` e `acl.rs`)
 che costruiscono reti vere e verificano il comportamento end-to-end:
 
 - **base**: nomi unici, ping nella stessa LAN attraverso lo switch, host inesistente (timeout), subnet diversa senza gateway, hub che ripete i frame;
 - **routing**: router tra due subnet, interfacce del router spente all'avvio, `shutdown` che interrompe il percorso, rotte statiche tra due router, loop di routing che termina con TTL scaduto, traceroute salto per salto;
 - **switching**: tabella MAC ripulita alla disconnessione, VLAN che isolano i broadcast, porta access in VLAN inesistente, router-on-a-stick, allowed list del trunk, SVI che risponde al ping;
 - **servizi**: DHCP dal server sulla stessa LAN, APIPA senza server, relay con `ip helper-address`, pool del router con esclusioni, DNS e ping per nome;
-- **CLI**: configurazione con abbreviazioni, errori e help, `enable secret` e banner, router-on-a-stick e VLAN da CLI, `interface range` e pool DHCP, rotta statica e traceroute, comandi del prompt dei PC;
+- **CLI**: configurazione con abbreviazioni, errori e help, segno `^` e suggerimenti (anche per le ACL scritte male e la subnet mask al posto della wildcard), help contestuale e completamento con Tab, filtri `| include` e nuovi `show`, comandi di Packet Tracer accettati, `enable secret` e banner, router-on-a-stick e VLAN da CLI, `interface range` e pool DHCP, rotta statica e traceroute, comandi del prompt dei PC;
 - **WAN e protocolli avanzati**: dorsale seriale automatica tra router, traffico seriale senza ARP, convergenza RIPv2 su tre router, versione RIP diversa ignorata, ACL standard e ACL estesa con nome, PAT sull'interfaccia outside, NAT statico con ping in ingresso, NAT dinamico con pool, IPv6 statico e SLAAC attraverso un router;
 - **robustezza** (aggiunti nella 2.0): Spanning Tree su cavi paralleli e triangolo di switch, tempesta tra hub fermata, `no interface` con indici sempre validi e niente sotto-sottointerfacce, VLAN fuori intervallo rifiutate, numeri di sequenza delle ACL e ACL vuote, router-on-a-stick con VLAN 1 nativa, ping al proprio indirizzo, file `.npt` danneggiati riparati o rifiutati;
 - **salvataggio**: salva e ricarica senza perdite.
