@@ -1,4 +1,4 @@
-# NetPackeT — *NPT easy* 2.0
+# NetPackeT — *NPT easy* 2.1
 
 **NPT easy** è un simulatore di reti didattico scritto in Rust. Si disegna una rete
 trascinando dispositivi (router, switch, hub, access point, PC, laptop, server, smartphone)
@@ -800,7 +800,7 @@ dialogo dei file).
 **Dettagli degli script**
 
 - `build-web.sh`: compila la libreria per WebAssembly (senza `strip`, che serve a wasm-bindgen), genera i binding JS, ottimizza con `wasm-opt` se presente, copia pagina, manifest e icone, e scrive nel service worker una versione unica, così gli aggiornamenti invalidano la cache. Prova in locale: `python3 -m http.server 8080 --directory dist/web`.
-- `build-android.sh`: compila la libreria nativa per `arm64-v8a`, `armeabi-v7a` e `x86_64` (`ABIS="x86_64"` per una build veloce per l'emulatore), impacchetta con `aapt2`, allinea con `zipalign` e firma. Con le variabili `ANDROID_KEYSTORE_B64` (keystore in base64), `ANDROID_KEYSTORE_PASSWORD` e `ANDROID_KEY_ALIAS` usa una **chiave di rilascio stabile**, così ogni nuova versione si installa sopra la precedente senza perdere i progetti salvati; senza, usa la chiave di debug di Android (creata se manca) e gli aggiornamenti richiedono di disinstallare l'app. minSdk 26, targetSdk 35; il *version code* deriva dalla versione in `npt-app/Cargo.toml` (2.0.0 → 20000).
+- `build-android.sh`: compila la libreria nativa per `arm64-v8a`, `armeabi-v7a` e `x86_64` (`ABIS="x86_64"` per una build veloce per l'emulatore), impacchetta con `aapt2`, allinea con `zipalign` e firma. Con le variabili `ANDROID_KEYSTORE_B64` (keystore in base64), `ANDROID_KEYSTORE_PASSWORD` e `ANDROID_KEY_ALIAS` usa una **chiave di rilascio stabile**, così ogni nuova versione si installa sopra la precedente senza perdere i progetti salvati; senza, usa la chiave di debug di Android (creata se manca) e gli aggiornamenti richiedono di disinstallare l'app. minSdk 26, targetSdk 35; il *version code* deriva dalla versione in `npt-app/Cargo.toml` (2.1.0 → 20100).
 - `deploy-vercel.sh`: esegue `build-web.sh` e pubblica `dist/web` sul progetto Vercel `easy-npt` (https://easy-npt.vercel.app). Serve la CLI di Vercel (`npm i -g vercel`) con l'accesso fatto (`vercel login`); con `--anteprima` crea solo un indirizzo di prova invece di aggiornare il sito. La cartella contiene anche `vercel.json`, che evita la cache lunga su service worker, `index.html`, `npt_app.js` e `.wasm`, così gli aggiornamenti arrivano subito.
 - `build-macos.sh`: compila per Apple Silicon e Intel, unisce con `lipo`, crea l'icona `.icns`, l'`Info.plist` e firma "ad hoc".
 
@@ -827,7 +827,7 @@ nelle impostazioni del repository).
 **Release.** Per pubblicare una versione:
 
 1. aggiornare `version` in `npt-app/Cargo.toml` e `npt-core/Cargo.toml`;
-2. creare e caricare il tag corrispondente: `git tag v2.0.0 && git push origin v2.0.0`;
+2. creare e caricare il tag corrispondente: `git tag v2.1.0 && git push origin v2.1.0`;
 3. il workflow controlla che il tag corrisponda alla versione, compila tutto e crea la **release su GitHub** con i cinque file allegati e le note generate dai commit.
 
 Per firmare l'APK con una chiave stabile, aggiungere ai *secret* del repository
@@ -891,3 +891,4 @@ che costruiscono reti vere e verificano il comportamento end-to-end:
 3. ~~Routing dinamico: RIP v2~~
 4. ~~ACL standard ed estese, NAT/PAT~~
 5. ~~Wireless (access point, laptop Wi-Fi, smartphone), IPv6, cavi seriali/fibra~~
+6. ~~CLI più vicina a Packet Tracer (2.1): errori con `^` e suggerimenti, help contestuale per parola, Tab, `help`, filtri `|`, nuovi `show` e comandi accettati, ACL con errori spiegati~~
