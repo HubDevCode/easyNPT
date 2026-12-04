@@ -1,5 +1,6 @@
 //! Access Control List standard ed estese (numerate e con nome).
 
+use crate::cli::{invalid_at, INCOMPLETE};
 use crate::packet::{Ipv4Packet, L4};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -11,16 +12,44 @@ pub enum AclProto {
     Icmp,
     Tcp,
     Udp,
+    /// Altri protocolli IP (gre, ospf, eigrp, esp, ahp o un numero 0-255):
+    /// accettati come in IOS, ma nel simulatore non c'è traffico di questo tipo.
+    Other(u8),
 }
 
+/// Protocolli con nome accettati nelle ACL estese, oltre a ip/icmp/tcp/udp.
+pub const OTHER_PROTOCOLS: [(&str, u8); 5] = [("ahp", 51), ("eigrp", 88), ("esp", 50), ("gre", 47), ("ospf", 89)];
+
 impl AclProto {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            AclProto::Ip => "ip",
-            AclProto::Icmp => "icmp",
-            AclProto::Tcp => "tcp",
-            AclProto::Udp => "udp",
+            AclProto::Ip => "ip".into(),
+            AclProto::Icmp => "icmp".into(),
+            AclProto::Tcp => "tcp".into(),
+            AclProto::Udp => "udp".into(),
+            AclProto::Other(n) => OTHER_PROTOCOLS.iter().find(|(_, p)| p == n).map(|(s, _)| s.to_string()).unwrap_or(n.to_string()),
         }
+    }
+
+    /// Interpreta il protocollo di una regola estesa (nome o numero).
+    pub fn parse(s: &str) -> Option<AclProto> {
+        let l = s.to_ascii_lowercase();
+        let n = match l.as_str() {
+            "ip" => return Some(AclProto::Ip),
+            "icmp" => 1,
+            "tcp" => 6,
+            "udp" => 17,
+            _ => match OTHER_PROTOCOLS.iter().find(|(name, _)| *name == l) {
+                Some((_, n)) => *n,
+                None => l.parse::<u8>().ok()?,
+            },
+        };
+        Some(match n {
+            1 => AclProto::Icmp,
+            6 => AclProto::Tcp,
+            17 => AclProto::Udp,
+            n => AclProto::Other(n),
+        })
     }
 }
 
@@ -93,21 +122,62 @@ impl fmt::Display for PortMatch {
     }
 }
 
-const PORT_NAMES: [(&str, u16); 14] = [
+/// Nomi delle porte TCP e UDP accettati da IOS (come in Packet Tracer).
+/// Alcuni numeri hanno un nome diverso in TCP e UDP (512 exec/biff, 513 login/who, 514 cmd/syslog):
+/// nella visualizzazione si usa il primo dell'elenco.
+pub const PORT_NAMES: [(&str, u16); 52] = [
+    ("echo", 7),
+    ("discard", 9),
+    ("daytime", 13),
+    ("chargen", 19),
+    ("ftp-data", 20),
     ("ftp", 21),
     ("ssh", 22),
     ("telnet", 23),
     ("smtp", 25),
+    ("time", 37),
+    ("nameserver", 42),
+    ("whois", 43),
+    ("tacacs", 49),
     ("domain", 53),
     ("bootps", 67),
     ("bootpc", 68),
     ("tftp", 69),
+    ("gopher", 70),
+    ("finger", 79),
     ("www", 80),
+    ("http", 80),
+    ("hostname", 101),
+    ("pop2", 109),
     ("pop3", 110),
+    ("sunrpc", 111),
+    ("ident", 113),
+    ("nntp", 119),
     ("ntp", 123),
+    ("netbios-ns", 137),
+    ("netbios-dgm", 138),
+    ("netbios-ss", 139),
     ("snmp", 161),
+    ("snmptrap", 162),
+    ("xdmcp", 177),
+    ("bgp", 179),
+    ("irc", 194),
+    ("dnsix", 195),
+    ("mobile-ip", 434),
     ("https", 443),
+    ("isakmp", 500),
+    ("exec", 512),
+    ("biff", 512),
+    ("login", 513),
+    ("who", 513),
+    ("cmd", 514),
+    ("syslog", 514),
+    ("lpd", 515),
+    ("talk", 517),
     ("rip", 520),
+    ("uucp", 540),
+    ("klogin", 543),
+    ("kshell", 544),
 ];
 
 fn port_name(p: u16) -> String {
@@ -119,10 +189,28 @@ fn parse_port(s: &str) -> Result<u16, String> {
     if let Some((_, n)) = PORT_NAMES.iter().find(|(name, _)| *name == l) {
         return Ok(*n);
     }
-    s.parse().map_err(|_| format!("porta non valida: {s}"))
+    s.parse().map_err(|_| invalid_at(s, "Porta non valida: scrivi un numero (0-65535) o un nome come www, ftp, telnet, domain."))
 }
 
-const ICMP_TYPES: [(&str, u8); 4] = [("echo-reply", 0), ("unreachable", 3), ("echo", 8), ("time-exceeded", 11)];
+/// Tipi ICMP con nome accettati dopo la destinazione di una regola `icmp`.
+pub const ICMP_TYPES: [(&str, u8); 16] = [
+    ("echo-reply", 0),
+    ("unreachable", 3),
+    ("source-quench", 4),
+    ("redirect", 5),
+    ("echo", 8),
+    ("router-advertisement", 9),
+    ("router-solicitation", 10),
+    ("time-exceeded", 11),
+    ("parameter-problem", 12),
+    ("timestamp-request", 13),
+    ("timestamp-reply", 14),
+    ("information-request", 15),
+    ("information-reply", 16),
+    ("mask-request", 17),
+    ("mask-reply", 18),
+    ("traceroute", 30),
+];
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct AclRule {
@@ -153,8 +241,8 @@ impl AclRule {
             AclProto::Ip => true,
             AclProto::Icmp => matches!(p.payload, L4::Icmp(_)),
             AclProto::Udp => matches!(p.payload, L4::Udp(_)),
-            // Nel simulatore non c'è ancora traffico TCP.
-            AclProto::Tcp => false,
+            // Nel simulatore non c'è ancora traffico TCP, né GRE, OSPF, ecc.
+            AclProto::Tcp | AclProto::Other(_) => false,
         };
         if !proto_ok || !self.src.matches(p.src) || !self.dst.matches(p.dst) {
             return false;
@@ -271,27 +359,47 @@ pub fn numbered_kind(name: &str) -> Option<bool> {
 }
 
 /// Legge `any`, `host A` o `A W` a partire da `t[*i]`.
-fn parse_addr(t: &[&str], i: &mut usize, standard: bool) -> Result<AddrMatch, String> {
-    let tok = t.get(*i).ok_or("% Incomplete command.")?;
+/// `what` è "origine" o "destinazione" (per i messaggi); gli avvisi finiscono in `warn`.
+fn parse_addr(t: &[&str], i: &mut usize, standard: bool, what: &str, warn: &mut Vec<String>) -> Result<AddrMatch, String> {
+    let Some(tok) = t.get(*i).copied() else {
+        return Err(format!("{INCOMPLETE}\n% Manca l'indirizzo di {what}: any, host A.B.C.D oppure A.B.C.D seguito dalla wildcard"));
+    };
     *i += 1;
     if tok.eq_ignore_ascii_case("any") {
         return Ok(AddrMatch::ANY);
     }
     if tok.eq_ignore_ascii_case("host") {
-        let a = t.get(*i).ok_or("% Incomplete command.")?;
+        let a = t.get(*i).copied().ok_or_else(|| format!("{INCOMPLETE}\n% Dopo host scrivi l'indirizzo IP (es. host 192.168.1.10)"))?;
         *i += 1;
-        return Ok(AddrMatch::host(a.parse().map_err(|_| format!("% Invalid IP address: {a}"))?));
+        return Ok(AddrMatch::host(a.parse().map_err(|_| invalid_at(a, "Dopo host va un indirizzo IP (es. host 192.168.1.10)."))?));
     }
-    let addr: Ipv4Addr = tok.parse().map_err(|_| format!("% Invalid input: {tok}"))?;
+    let addr: Ipv4Addr = tok.parse().map_err(|_| {
+        invalid_at(tok, &format!("Qui va l'indirizzo di {what}: any, host A.B.C.D oppure A.B.C.D con la wildcard (es. 192.168.1.0 0.0.0.255)."))
+    })?;
     // Nelle ACL standard la wildcard è facoltativa (predefinita 0.0.0.0).
-    match t.get(*i).and_then(|w| w.parse::<Ipv4Addr>().ok()) {
+    let wtok = t.get(*i).copied();
+    match wtok.and_then(|w| w.parse::<Ipv4Addr>().ok()) {
         Some(w) => {
             *i += 1;
-            let w = u32::from(w);
-            Ok(AddrMatch { addr: Ipv4Addr::from(u32::from(addr) & !w), wildcard: w })
+            let wild = u32::from(w);
+            if wild != 0 && wild != u32::MAX && wild.leading_ones() + wild.trailing_zeros() == 32 {
+                warn.push(format!(
+                    "% Attenzione: {w} è una subnet mask, ma nelle ACL va la wildcard mask (la maschera \"rovesciata\"): {}.\n  La regola è stata salvata come l'hai scritta: con {w} confronta solo i bit a 0 della wildcard.",
+                    Ipv4Addr::from(!wild)
+                ));
+            } else if wild == u32::MAX && !addr.is_unspecified() {
+                warn.push(format!("% Attenzione: la wildcard {w} accetta qualsiasi indirizzo (è come any). Per un solo host usa: host {addr}"));
+            }
+            Ok(AddrMatch { addr: Ipv4Addr::from(u32::from(addr) & !wild), wildcard: wild })
         }
         None if standard => Ok(AddrMatch::host(addr)),
-        None => Err("% Manca la wildcard mask (es. 192.168.1.0 0.0.0.255)".into()),
+        None => match wtok {
+            Some(w) => Err(invalid_at(
+                w,
+                &format!("Dopo {addr} va la wildcard mask (es. {addr} 0.0.0.255 per una rete /24). Per un solo indirizzo scrivi: host {addr}"),
+            )),
+            None => Err(format!("{INCOMPLETE}\n% Dopo {addr} va la wildcard mask (es. 0.0.0.255), oppure scrivi host {addr}")),
+        },
     }
 }
 
@@ -305,10 +413,10 @@ fn parse_port_match(t: &[&str], i: &mut usize) -> Result<Option<PortMatch>, Stri
         "range" => PortOp::Range,
         _ => return Ok(None),
     };
-    let a = parse_port(t.get(*i + 1).ok_or("% Incomplete command.")?)?;
+    let a = parse_port(t.get(*i + 1).ok_or(INCOMPLETE)?)?;
     *i += 2;
     let b = if op == PortOp::Range {
-        let b = parse_port(t.get(*i).ok_or("% Incomplete command.")?)?;
+        let b = parse_port(t.get(*i).ok_or(INCOMPLETE)?)?;
         *i += 1;
         b
     } else {
@@ -319,9 +427,16 @@ fn parse_port_match(t: &[&str], i: &mut usize) -> Result<Option<PortMatch>, Stri
 
 /// Interpreta una regola a partire da `permit|deny|remark ...`.
 pub fn parse_rule(extended: bool, t: &[&str]) -> Result<AclRule, String> {
-    let action = t.first().ok_or("% Incomplete command.")?.to_ascii_lowercase();
+    parse_rule_warn(extended, t).map(|(r, _)| r)
+}
+
+/// Come [`parse_rule`], ma restituisce anche gli avvisi (es. subnet mask usata come wildcard).
+pub fn parse_rule_warn(extended: bool, t: &[&str]) -> Result<(AclRule, Vec<String>), String> {
+    let mut warn = Vec::new();
+    let first = *t.first().ok_or(INCOMPLETE)?;
+    let action = first.to_ascii_lowercase();
     if "remark".starts_with(&action) && action.len() >= 3 {
-        return Ok(AclRule {
+        let rule = AclRule {
             permit: true,
             proto: AclProto::Ip,
             src: AddrMatch::ANY,
@@ -331,30 +446,46 @@ pub fn parse_rule(extended: bool, t: &[&str]) -> Result<AclRule, String> {
             icmp_type: None,
             remark: Some(t[1..].join(" ")),
             seq: 0,
-        });
+        };
+        return Ok((rule, warn));
     }
     let permit = match action.as_str() {
         a if "permit".starts_with(a) && a.len() >= 2 => true,
-        a if "deny".starts_with(a) && a.len() >= 1 => false,
-        _ => return Err("% Invalid input detected.".into()),
+        a if "deny".starts_with(a) && !a.is_empty() => false,
+        _ => return Err(invalid_at(first, "Qui va permit, deny oppure remark.")),
     };
     let mut i = 1;
     if !extended {
-        let src = parse_addr(t, &mut i, true)?;
-        return Ok(AclRule { permit, proto: AclProto::Ip, src, dst: AddrMatch::ANY, src_port: None, dst_port: None, icmp_type: None, remark: None, seq: 0 });
+        let src = parse_addr(t, &mut i, true, "origine", &mut warn)?;
+        if let Some(x) = t.get(i).copied()
+            && !x.eq_ignore_ascii_case("log")
+        {
+            let hint = if x.parse::<Ipv4Addr>().is_ok() || x.eq_ignore_ascii_case("any") || x.eq_ignore_ascii_case("host") {
+                "Un'ACL standard controlla solo l'origine. Per indicare anche la destinazione usa un'ACL estesa (100-199): access-list 110 deny ip ORIGINE DESTINAZIONE"
+            } else {
+                "Dopo l'indirizzo di origine di un'ACL standard può esserci solo log."
+            };
+            return Err(invalid_at(x, hint));
+        }
+        let rule = AclRule { permit, proto: AclProto::Ip, src, dst: AddrMatch::ANY, src_port: None, dst_port: None, icmp_type: None, remark: None, seq: 0 };
+        return Ok((rule, warn));
     }
-    let proto = match t.get(i).ok_or("% Incomplete command.")?.to_ascii_lowercase().as_str() {
-        "ip" => AclProto::Ip,
-        "icmp" => AclProto::Icmp,
-        "tcp" => AclProto::Tcp,
-        "udp" => AclProto::Udp,
-        p => return Err(format!("% Protocollo non supportato: {p} (usa ip, icmp, tcp, udp)")),
-    };
+    let ptok = t.get(i).copied().ok_or_else(|| format!("{INCOMPLETE}\n% Dopo {action} va il protocollo: ip, icmp, tcp o udp"))?;
+    let proto = AclProto::parse(ptok).ok_or_else(|| {
+        let hint = if ptok.parse::<Ipv4Addr>().is_ok() || ptok.eq_ignore_ascii_case("any") || ptok.eq_ignore_ascii_case("host") {
+            format!(
+                "Nelle ACL estese dopo {action} va prima il protocollo (ip, icmp, tcp, udp), poi origine e destinazione.\n  Esempio: {action} ip 192.168.1.0 0.0.0.255 host 192.168.2.2"
+            )
+        } else {
+            "Protocollo non valido: usa ip, icmp, tcp, udp (oppure gre, ospf, eigrp, esp, ahp o un numero 0-255).".to_string()
+        };
+        invalid_at(ptok, &hint)
+    })?;
     i += 1;
-    let src = parse_addr(t, &mut i, false)?;
+    let src = parse_addr(t, &mut i, false, "origine", &mut warn)?;
     let ports = matches!(proto, AclProto::Tcp | AclProto::Udp);
     let src_port = if ports { parse_port_match(t, &mut i)? } else { None };
-    let dst = parse_addr(t, &mut i, false)?;
+    let dst = parse_addr(t, &mut i, false, "destinazione", &mut warn)?;
     let dst_port = if ports { parse_port_match(t, &mut i)? } else { None };
     let mut icmp_type = None;
     if let Some(x) = t.get(i) {
@@ -369,12 +500,20 @@ pub fn parse_rule(extended: bool, t: &[&str]) -> Result<AclRule, String> {
             }
         }
     }
-    if let Some(x) = t.get(i) {
-        if !matches!(x.to_ascii_lowercase().as_str(), "log" | "established") {
-            return Err(format!("% Invalid input detected at '{x}'"));
+    while let Some(x) = t.get(i).copied() {
+        let l = x.to_ascii_lowercase();
+        let ok = l == "log" || l == "log-input" || (l == "established" && proto == AclProto::Tcp);
+        if !ok {
+            let hint = match proto {
+                AclProto::Icmp => "Dopo la destinazione di una regola icmp può esserci il tipo (echo, echo-reply, unreachable, time-exceeded, …) e log.",
+                AclProto::Tcp | AclProto::Udp => "Dopo la destinazione può esserci la porta (eq www, gt 1023, range 20 21, …) e log.",
+                _ => "Dopo la destinazione può esserci solo log. Per filtrare le porte usa tcp o udp al posto di ip.",
+            };
+            return Err(invalid_at(x, hint));
         }
+        i += 1;
     }
-    Ok(AclRule { permit, proto, src, dst, src_port, dst_port, icmp_type, remark: None, seq: 0 })
+    Ok((AclRule { permit, proto, src, dst, src_port, dst_port, icmp_type, remark: None, seq: 0 }, warn))
 }
 
 #[cfg(test)]

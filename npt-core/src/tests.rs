@@ -1111,3 +1111,134 @@ fn router_on_a_stick_native_vlan_1() {
     net.run_until_idle(200);
     assert!(matches!(last_ping(&net), PingStatus::Success { .. }), "{:?}", last_ping(&net));
 }
+
+// ----------------------------------------------------------------------
+// CLI: errori con il segno ^, suggerimenti, help contestuale, Tab, filtri
+// ----------------------------------------------------------------------
+
+#[test]
+fn cli_error_caret_and_hints() {
+    let mut net = Network::new();
+    let r = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let mut s = CliSession::new();
+    // In modalità utente access-list non esiste: ^ sotto la parola e indicazione su come arrivarci.
+    let out = s.execute(&mut net, r, "access-list 110");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("        ^"), "{out}");
+    assert_eq!(lines.next(), Some("% Invalid input detected at '^' marker."), "{out}");
+    assert!(out.contains("enable") && out.contains("configure terminal"), "{out}");
+    assert!(s.execute(&mut net, r, "acl 110").contains("access-list"));
+    assert!(s.execute(&mut net, r, "conf t").contains("enable"));
+    let help = s.execute(&mut net, r, "help");
+    assert!(help.contains("Comandi disponibili") && help.contains("enable"), "{help}");
+
+    cli(&mut net, r, &mut s, "enable\nconf t");
+    // Manca il protocollo: il ^ va sotto l'indirizzo, con un esempio corretto.
+    let line = "access-list 110 deny 192.168.1.2 255.255.255.0 host 192.168.2.2";
+    let out = s.execute(&mut net, r, line);
+    let col = out.lines().next().unwrap().find('^').unwrap();
+    assert_eq!(col, "Router0(config)#".len() + line.find("192.168.1.2").unwrap(), "{out}");
+    assert!(out.contains("protocollo"), "{out}");
+    assert!(!net.devices[&r].acls.contains_key("110"));
+    // Subnet mask al posto della wildcard: la regola si salva, con un avviso che non è un errore.
+    let out = s.execute(&mut net, r, "access-list 110 deny ip 192.168.1.0 255.255.255.0 host 192.168.2.2");
+    assert!(out.contains("0.0.0.255") && !crate::cli::is_error(&out), "{out}");
+    assert_eq!(net.devices[&r].acls["110"].rules.len(), 1);
+    // ACL standard con la destinazione: spiega che serve un'estesa.
+    assert!(s.execute(&mut net, r, "access-list 10 permit 10.0.0.0 0.255.255.255 any").contains("estesa"));
+    // show in configurazione: suggerisce do.
+    assert!(s.execute(&mut net, r, "show run").contains("do show"));
+    // ip access-group fuori dall'interfaccia.
+    assert!(s.execute(&mut net, r, "ip access-group 110 in").contains("interface"));
+    // ACL applicata ma non ancora creata: avviso, ma il comando è accettato.
+    let out = cli(&mut net, r, &mut s, "int g0/0\nip access-group 199 out");
+    assert!(out.contains("199") && !crate::cli::is_error(&out), "{out}");
+    assert_eq!(net.devices[&r].interfaces[0].acl_out.as_deref(), Some("199"));
+    // I comandi globali funzionano ancora dall'interfaccia.
+    assert!(s.execute(&mut net, r, "access-list 110 permit ip any any").is_empty());
+    // Senza console (comandi dell'interfaccia grafica) niente ^.
+    let mut g = CliSession::config_session();
+    let out = g.execute(&mut net, r, "acl 1");
+    assert!(crate::cli::is_error(&out) && !out.contains('^'), "{out}");
+}
+
+#[test]
+fn cli_contextual_help_and_completion() {
+    let mut net = Network::new();
+    let r = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let mut s = CliSession::new();
+    assert_eq!(s.complete(&net, r, "en").as_deref(), Some("enable "));
+    cli(&mut net, r, &mut s, "enable");
+    assert_eq!(s.complete(&net, r, "conf").as_deref(), Some("configure "));
+    assert_eq!(s.complete(&net, r, "sh ip int b").as_deref(), Some("sh ip int brief "));
+    cli(&mut net, r, &mut s, "conf t");
+    assert_eq!(s.complete(&net, r, "int g0/").as_deref(), Some("int GigabitEthernet0/"));
+    assert_eq!(s.complete(&net, r, "access-list 110 de").as_deref(), Some("access-list 110 deny "));
+
+    let h = s.execute(&mut net, r, "access-list ?");
+    assert!(h.contains("<1-99>") && h.contains("<100-199>"), "{h}");
+    let h = s.execute(&mut net, r, "access-list 110 ?");
+    assert!(h.contains("deny") && h.contains("permit") && h.contains("remark"), "{h}");
+    let h = s.execute(&mut net, r, "access-list 110 pe?");
+    assert!(h.contains("permit") && !h.contains("deny"), "{h}");
+    let h = s.execute(&mut net, r, "access-list 110 deny ?");
+    assert!(h.contains("ip") && h.contains("tcp"), "{h}");
+    let h = s.execute(&mut net, r, "access-list 110 deny ip 10.0.0.0 ?");
+    assert!(h.contains("Wildcard"), "{h}");
+    let h = s.execute(&mut net, r, "access-list 110 deny tcp any any eq ?");
+    assert!(h.contains("www") && h.contains("<0-65535>"), "{h}");
+    let h = s.execute(&mut net, r, "access-list 10 permit any ?");
+    assert!(h.contains("<cr>"), "{h}");
+    cli(&mut net, r, &mut s, "int g0/0");
+    let h = s.execute(&mut net, r, "ip access-group 110 ?");
+    assert!(h.contains("in") && h.contains("out"), "{h}");
+    let h = s.execute(&mut net, r, "do show ip ?");
+    assert!(h.contains("access-lists") && h.contains("route"), "{h}");
+    assert!(s.execute(&mut net, r, "xyz ?").contains("Unrecognized"));
+}
+
+#[test]
+fn cli_show_filters_and_new_show_commands() {
+    let (mut net, _pc0, r, _pc1) = routed();
+    let mut s = CliSession::new();
+    let out = cli(&mut net, r, &mut s, "en\nconf t\naccess-list 101 deny icmp any any echo\naccess-list 101 permit ip any any\nint g0/0\nip access-group 101 in\nend");
+    assert!(!crate::cli::is_error(&out), "{out}");
+    let det = s.execute(&mut net, r, "show ip interface g0/0");
+    assert!(det.contains("Inbound  access list is 101") && det.contains("Outgoing access list is not set"), "{det}");
+    let inc = s.execute(&mut net, r, "show running-config | include access");
+    assert!(inc.lines().all(|l| l.contains("access")) && inc.contains("ip access-group 101 in"), "{inc}");
+    let one = s.execute(&mut net, r, "show running-config interface g0/0");
+    assert!(one.contains("interface GigabitEthernet0/0") && !one.contains("GigabitEthernet0/1"), "{one}");
+    assert!(s.execute(&mut net, r, "show access-lists 101").contains("Extended IP access list 101"));
+    assert!(s.execute(&mut net, r, "show access-lists 5").is_empty());
+    assert!(s.execute(&mut net, r, "show ip route connected").lines().all(|l| l.starts_with('C') || l.starts_with('L')));
+    for c in ["show clock", "show flash", "show protocols", "show controllers", "show users", "show privilege", "write memory", "terminal length 0", "debug ip packet", "copy running-config startup-config"] {
+        let out = s.execute(&mut net, r, c);
+        assert!(!out.contains("Invalid"), "{c}: {out}");
+    }
+    let sw = net.add_device(DeviceKind::Switch, [0.0, 0.0]);
+    let mut s2 = CliSession::new();
+    cli(&mut net, sw, &mut s2, "en");
+    for c in ["show interfaces status", "show interfaces switchport", "show spanning-tree", "show vtp status"] {
+        let out = s2.execute(&mut net, sw, c);
+        assert!(!out.contains("Invalid"), "{c}: {out}");
+    }
+}
+
+#[test]
+fn cli_accepts_common_packet_tracer_commands() {
+    let mut net = Network::new();
+    let r = net.add_device(DeviceKind::Router, [0.0, 0.0]);
+    let mut s = CliSession::new();
+    let out = cli(
+        &mut net,
+        r,
+        &mut s,
+        "en\nconf t\nservice password-encryption\nusername admin secret cisco\nip domain-name scuola.it\ncrypto key generate rsa\n\
+         ip ssh version 2\nno ip domain-lookup\nlogging synchronous\nline vty 0 4\npassword cisco\nlogin local\ntransport input ssh\n\
+         access-class 10 in\nexit\nint g0/0\nip proxy-arp\nduplex auto\nspeed auto\nmtu 1500\nexit\n\
+         access-list 120 permit gre any any\naccess-list 120 permit tcp any host 10.0.0.1 eq ftp-data established\nend",
+    );
+    assert!(!out.contains('%'), "{out}");
+    assert!(s.execute(&mut net, r, "show access-lists").contains("permit gre any any"));
+}

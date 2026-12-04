@@ -3,6 +3,7 @@
 pub mod acl;
 pub mod addr;
 pub mod cli;
+mod clihelp;
 pub mod device;
 pub mod hostcmd;
 pub mod ipv6;

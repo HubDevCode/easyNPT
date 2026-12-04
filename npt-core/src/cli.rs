@@ -4,7 +4,8 @@
 //! contestuale con `?`, `do` nelle modalità di configurazione e `no` per
 //! annullare i comandi.
 
-use crate::acl::{numbered_kind, parse_rule, Acl, AclRule};
+use crate::acl::{numbered_kind, parse_rule, parse_rule_warn, Acl, AclRule};
+use crate::clihelp;
 use crate::addr::{classful_network, is_link_local6, mask_to_prefix, Ipv4Cidr, Ipv6Cidr};
 use crate::device::{
     expand_iface_name, format_vlan_list, parse_vlan_list, short_iface_name, DeviceId, DhcpPool, IfaceKind, PortMode,
@@ -37,6 +38,9 @@ pub enum CliMode {
 pub struct CliSession {
     pub mode: CliMode,
     pub history: Vec<String>,
+    /// Negli errori disegna il segno `^` sotto la parola sbagliata (allineato al prompt).
+    /// Disattivato quando i comandi non vengono mostrati in una console.
+    pub caret: bool,
 }
 
 impl Default for CliSession {
@@ -46,9 +50,51 @@ impl Default for CliSession {
 }
 
 const INVALID: &str = "% Invalid input detected.";
-const INCOMPLETE: &str = "% Incomplete command.";
+pub(crate) const INCOMPLETE: &str = "% Incomplete command.";
+/// Inizio di un errore "Invalid input" che sa dove si trova la parola sbagliata.
+const MARK: char = '\u{1}';
 
 type Res = Result<String, String>;
+
+const NO_REMOTE: &str = "% Le connessioni remote (telnet, ssh) non sono simulate in NPT easy: apri la CLI del dispositivo con un doppio clic.";
+const ERASE: &str = "Erasing the nvram filesystem will remove all configuration files! Continue? [confirm]\n[OK]\nErase of nvram: complete\n\
+% In NPT easy la configurazione si salva con il file .npt: erase non cancella la configurazione in uso.";
+
+/// Errore "Invalid input" con il segno `^` sotto `tok` e un suggerimento facoltativo.
+/// `tok` deve essere una fetta della riga passata a [`CliSession::execute`]: la posizione
+/// si ricava dall'indirizzo in memoria della parola.
+pub(crate) fn invalid_at(tok: &str, hint: &str) -> String {
+    format!("{MARK}{}{MARK}{hint}", tok.as_ptr() as usize)
+}
+
+fn is_invalid(e: &str) -> bool {
+    e == INVALID || e.starts_with(MARK)
+}
+
+/// Indirizzo della parola sbagliata (per scegliere l'errore più "avanti" nella riga).
+fn err_addr(e: &str, t: &[&str]) -> usize {
+    match e.strip_prefix(MARK) {
+        Some(rest) => rest.split(MARK).next().and_then(|a| a.parse().ok()).unwrap_or(0),
+        None if e == INVALID => t[0].as_ptr() as usize,
+        None => 0,
+    }
+}
+
+/// Tra due errori vince quello con un suggerimento, poi quello più avanti nella riga.
+fn err_rank(e: &str, t: &[&str]) -> (bool, usize) {
+    (e.strip_prefix(MARK).and_then(|r| r.split_once(MARK)).is_some_and(|(_, h)| !h.is_empty()), err_addr(e, t))
+}
+
+/// L'output di un comando è un errore? (Gli avvisi "% Attenzione" e i messaggi
+/// informativi come "% Access VLAN does not exist. Creating vlan" non lo sono.)
+pub fn is_error(out: &str) -> bool {
+    let first = out.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    (first.starts_with('%') || first.starts_with('^'))
+        && !first.starts_with("% Attenzione")
+        && !first.contains("Creating vlan")
+        && !first.starts_with("%DHCP")
+        && !first.starts_with("%IPV6")
+}
 
 /// Sceglie la parola chiave che inizia con `tok` (abbreviazioni univoche).
 fn pick<'a>(tok: &str, options: &[&'a str]) -> Result<&'a str, String> {
@@ -58,10 +104,59 @@ fn pick<'a>(tok: &str, options: &[&'a str]) -> Result<&'a str, String> {
     }
     let m: Vec<&&str> = options.iter().filter(|o| o.starts_with(&t)).collect();
     match m.len() {
-        0 => Err(INVALID.into()),
+        0 => Err(invalid_at(tok, "")),
         1 => Ok(m[0]),
         _ => Err(format!("% Ambiguous command: \"{tok}\"")),
     }
+}
+
+/// Parola chiave abbreviata, senza errore.
+fn is_kw(tok: &str, kw: &str, min: usize) -> bool {
+    let t = tok.to_ascii_lowercase();
+    t.len() >= min && kw.starts_with(&t)
+}
+
+/// Separa i filtri `| include TESTO`, `| begin`, `| exclude`, `| section` dei comandi show.
+fn split_pipe(line: &str) -> (&str, Option<&str>) {
+    let lower = line.to_ascii_lowercase();
+    let first = lower.split_whitespace().next().unwrap_or("");
+    let second = lower.split_whitespace().nth(1).unwrap_or("");
+    let is_show = |w: &str| w.len() >= 2 && "show".starts_with(w);
+    let show = is_show(first) || (first.len() >= 2 && "do".starts_with(first) && is_show(second));
+    match line.find('|') {
+        Some(p) if show => (&line[..p], Some(&line[p + 1..])),
+        _ => (line, None),
+    }
+}
+
+fn apply_filter(out: &str, filter: &str) -> Res {
+    let toks: Vec<&str> = filter.split_whitespace().collect();
+    let kind = pick(arg(&toks, 0)?, &["begin", "exclude", "include", "section"])?;
+    let pat = toks[1..].join(" ");
+    if pat.is_empty() {
+        return Err(INCOMPLETE.into());
+    }
+    let lines: Vec<&str> = out.lines().collect();
+    let kept: Vec<&str> = match kind {
+        "include" => lines.into_iter().filter(|l| l.contains(&pat)).collect(),
+        "exclude" => lines.into_iter().filter(|l| !l.contains(&pat)).collect(),
+        "begin" => lines.iter().position(|l| l.contains(&pat)).map(|i| lines[i..].to_vec()).unwrap_or_default(),
+        _ => {
+            // Sezioni della configurazione: la riga che contiene il testo e quelle rientrate che la seguono.
+            let mut v = Vec::new();
+            let mut inside = false;
+            for l in lines {
+                if !l.starts_with(' ') {
+                    inside = l.contains(&pat);
+                }
+                if inside || (l.starts_with(' ') && l.contains(&pat)) {
+                    v.push(l);
+                }
+            }
+            v
+        }
+    };
+    Ok(kept.join("\n"))
 }
 
 fn arg<'a>(t: &[&'a str], i: usize) -> Result<&'a str, String> {
@@ -96,7 +191,21 @@ fn simple_hash(s: &str) -> String {
 
 impl CliSession {
     pub fn new() -> Self {
-        Self { mode: CliMode::User, history: Vec::new() }
+        Self { mode: CliMode::User, history: Vec::new(), caret: true }
+    }
+
+    /// Sessione già in modalità di configurazione, per eseguire comandi generati
+    /// dall'interfaccia grafica (gli errori non hanno il segno `^`).
+    pub fn config_session() -> Self {
+        Self { mode: CliMode::Config, history: Vec::new(), caret: false }
+    }
+
+    /// Completa l'ultima parola della riga (tasto Tab), come in IOS.
+    pub fn complete(&self, net: &Network, dev: DeviceId, line: &str) -> Option<String> {
+        if self.mode == CliMode::EnablePassword || !net.devices.contains_key(&dev) {
+            return None;
+        }
+        clihelp::complete(&self.mode, net, dev, line)
     }
 
     /// Testo mostrato all'apertura della console.
@@ -147,20 +256,170 @@ impl CliSession {
                 self.mode = CliMode::Config;
             }
         }
-        let line = line.trim();
-        if line.is_empty() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             return String::new();
         }
         // Prima di ogni comando la rete completa la convergenza (Wi-Fi, RIP).
         net.converge();
-        self.history.push(line.to_string());
-        if let Some(prefix) = line.strip_suffix('?') {
-            return self.help(net, dev, prefix.trim());
+        self.history.push(trimmed.to_string());
+        if let Some(before) = line.trim_start().strip_suffix('?') {
+            return clihelp::help_text(&self.mode, net, dev, before);
         }
-        let toks: Vec<&str> = line.split_whitespace().collect();
-        match self.run(net, dev, &toks) {
-            Ok(s) | Err(s) => s,
+        let prompt = self.prompt(net, dev);
+        let (cmd, filter) = split_pipe(trimmed);
+        let toks: Vec<&str> = cmd.split_whitespace().collect();
+        if toks.is_empty() {
+            return INCOMPLETE.into();
         }
+        if toks.len() == 1 && toks[0].eq_ignore_ascii_case("help") {
+            return self.help_command(net, dev);
+        }
+        let mode = self.mode.clone();
+        let res = self.run(net, dev, &toks).and_then(|out| match filter {
+            Some(f) => apply_filter(&out, f),
+            None => Ok(out),
+        });
+        match res {
+            Ok(s) => s,
+            Err(e) => self.format_error(net, dev, &mode, line, &prompt, &toks, e),
+        }
+    }
+
+    /// Trasforma un errore "Invalid input" nel formato IOS, con il segno `^`
+    /// sotto la parola sbagliata e, se serve, un suggerimento in italiano.
+    #[allow(clippy::too_many_arguments)]
+    fn format_error(&self, net: &Network, dev: DeviceId, mode: &CliMode, line: &str, prompt: &str, toks: &[&str], e: String) -> String {
+        let (addr, mut hint) = match e.strip_prefix(MARK) {
+            Some(rest) => {
+                let (a, h) = rest.split_once(MARK).unwrap_or((rest, ""));
+                (a.parse::<usize>().unwrap_or(0), h.to_string())
+            }
+            None if e == INVALID => (toks[0].as_ptr() as usize, String::new()),
+            None => return e,
+        };
+        let base = line.as_ptr() as usize;
+        let first = toks[0].as_ptr() as usize - base;
+        let off = if addr >= base && addr < base + line.len() { addr - base } else { first };
+        let idx = toks.iter().position(|t| t.as_ptr() as usize - base == off);
+        // Errore sulla parola del comando (anche dopo "no" o "do"): suggerisce dove si usa.
+        let cmd_word = match idx {
+            Some(0) => Some(toks[0]),
+            Some(1) if is_kw(toks[0], "no", 2) || is_kw(toks[0], "do", 2) => Some(toks[1]),
+            _ => None,
+        };
+        if hint.is_empty()
+            && let Some(w) = cmd_word
+        {
+            let in_do = idx == Some(1) && is_kw(toks[0], "do", 2);
+            hint = self.mode_hint(net, dev, if in_do { &CliMode::Enable } else { mode }, w);
+        }
+        let mut s = String::new();
+        if self.caret {
+            let col = prompt.chars().count() + line[..off].chars().count();
+            s.push_str(&" ".repeat(col));
+            s.push_str("^\n% Invalid input detected at '^' marker.");
+        } else {
+            let word = line[off..].split_whitespace().next().unwrap_or("");
+            s.push_str(&format!("% Invalid input detected at '{word}'."));
+        }
+        if !hint.is_empty() {
+            s.push_str("\n% ");
+            s.push_str(&hint);
+        }
+        s
+    }
+
+    /// Suggerimento per un comando che non esiste nella modalità attuale.
+    fn mode_hint(&self, net: &Network, dev: DeviceId, mode: &CliMode, word: &str) -> String {
+        let d = &net.devices[&dev];
+        let kind = d.kind;
+        let name = &d.name;
+        let w = word.to_ascii_lowercase();
+        let has = |m: &CliMode| {
+            clihelp::commands(m, kind).iter().any(|(k, _)| !k.starts_with('<') && (*k == w || (w.len() >= 3 && k.starts_with(&w))))
+        };
+        let exec = matches!(mode, CliMode::User | CliMode::Enable);
+        // Come arrivare alla configurazione globale dalla modalità attuale.
+        let to_config = match mode {
+            CliMode::User => "digita enable e poi configure terminal",
+            CliMode::Enable => "digita configure terminal",
+            _ => "",
+        };
+        let then = |dest: &str| match mode {
+            CliMode::User => format!("enable, configure terminal e poi {dest}"),
+            CliMode::Enable => format!("configure terminal e poi {dest}"),
+            _ => dest.to_string(),
+        };
+        match w.as_str() {
+            "acl" => {
+                return format!(
+                    "Il comando si chiama access-list e si usa in configurazione globale{}.\n  Esempio: access-list 110 deny ip host 192.168.1.2 host 192.168.2.2",
+                    if exec { format!(" ({to_config})") } else { String::new() }
+                )
+            }
+            "ipconfig" | "ifconfig" => return "Sul router o sullo switch usa show ip interface brief (ipconfig è un comando dei PC).".into(),
+            "tracert" => return "Sul router si usa traceroute.".into(),
+            "quit" | "close" => return "Per uscire usa exit (risale di un livello) oppure end (torna alla modalità privilegiata #).".into(),
+            "configure" | "conf" if !exec => return "Sei già in modalità di configurazione.".into(),
+            _ => {}
+        }
+        if !exec && has(&CliMode::Enable) && !has(mode) && !has(&CliMode::Config) {
+            return format!("In configurazione i comandi della modalità privilegiata si scrivono con do davanti (es. do {w} …), oppure torna a {name}# con end.");
+        }
+        if *mode == CliMode::User && has(&CliMode::Enable) {
+            return format!("\"{word}\" si usa in modalità privilegiata: digita prima enable (il prompt diventa {name}#).");
+        }
+        if exec && has(&CliMode::Config) {
+            return format!("\"{word}\" è un comando di configurazione: {to_config} (il prompt diventa {name}(config)#).");
+        }
+        if !matches!(mode, CliMode::Iface(_)) && has(&CliMode::Iface(vec![])) {
+            return format!("\"{word}\" si usa nella configurazione di un'interfaccia: {}.", then("interface NOME (es. interface g0/0)"));
+        }
+        if matches!(w.as_str(), "permit" | "deny" | "remark" | "per" | "perm" | "permi" | "den") && !matches!(mode, CliMode::Acl { .. }) {
+            return format!(
+                "permit e deny si usano dentro un'ACL con nome ({}), oppure in configurazione globale con la riga completa: access-list 110 deny ip ORIGINE DESTINAZIONE",
+                then("ip access-list extended NOME")
+            );
+        }
+        if kind.is_router() && *mode != CliMode::Router && has(&CliMode::Router) {
+            return format!("\"{word}\" si usa nella configurazione di RIP: {}.", then("router rip"));
+        }
+        if !matches!(mode, CliMode::DhcpPool(_)) && has(&CliMode::DhcpPool(String::new())) {
+            return format!("\"{word}\" si usa dentro un pool DHCP: {}.", then("ip dhcp pool NOME"));
+        }
+        if *mode != CliMode::Line && has(&CliMode::Line) {
+            return format!("\"{word}\" si usa nella configurazione delle linee: {}.", then("line console 0 (oppure line vty 0 4)"));
+        }
+        if kind.is_l2() && !matches!(mode, CliMode::Vlan(_)) && has(&CliMode::Vlan(vec![])) {
+            return format!("\"{word}\" si usa nella configurazione di una VLAN: {}.", then("vlan N"));
+        }
+        "Digita ? per vedere i comandi di questa modalità (oppure help).".into()
+    }
+
+    /// Il comando `help`, disponibile in tutte le modalità.
+    fn help_command(&self, net: &Network, dev: DeviceId) -> String {
+        let where_ = match &self.mode {
+            CliMode::User => "modalità utente: puoi solo guardare (show, ping). Con enable passi alla modalità privilegiata",
+            CliMode::Enable => "modalità privilegiata: con configure terminal entri nella configurazione",
+            CliMode::Config => "configurazione globale: da qui entri in un'interfaccia (interface g0/0), in RIP (router rip), in un'ACL con nome, …",
+            CliMode::Iface(_) => "configurazione di interfaccia: exit torna alla configurazione globale, end alla modalità privilegiata",
+            CliMode::Acl { .. } => "configurazione di un'ACL con nome: scrivi le regole permit/deny, una per riga",
+            _ => "sottomodalità di configurazione: exit torna alla configurazione globale, end alla modalità privilegiata",
+        };
+        let mut s = String::from(
+            "Puoi chiedere aiuto in qualsiasi momento con il punto di domanda '?':\n\
+             \x20 ?            elenca i comandi della modalità in cui ti trovi\n\
+             \x20 show ?       elenca le parole che possono seguire (help completo)\n\
+             \x20 sh?          elenca i comandi che iniziano con \"sh\" (help parziale)\n\
+             \x20 Tab          completa la parola che stai scrivendo\n\
+             \x20 ↑ / ↓        richiama i comandi già digitati\n\
+             Le parole si possono abbreviare finché non sono ambigue: conf t, int g0/0, sh ip int br.\n\
+             I filtri | include, | begin, | exclude, | section restringono l'output dei comandi show.\n\n",
+        );
+        let _ = writeln!(s, "Ora sei in {where_} ({}).\n\nComandi disponibili qui:", self.prompt(net, dev).trim_end());
+        s.push_str(&clihelp::help_text(&self.mode, net, dev, ""));
+        s
     }
 
     fn run(&mut self, net: &mut Network, dev: DeviceId, t: &[&str]) -> Res {
@@ -193,7 +452,12 @@ impl CliSession {
                 };
                 match sub {
                     // Come su IOS, i comandi globali funzionano anche nelle sottomodalità.
-                    Some(Err(e)) if e == INVALID => self.config_cmd(net, dev, t),
+                    // Se il comando non va bene in nessuna delle due, si mostra l'errore con
+                    // un suggerimento o, altrimenti, quello arrivato più avanti nella riga.
+                    Some(Err(e)) if is_invalid(&e) => match self.config_cmd(net, dev, t) {
+                        Err(g) if is_invalid(&g) && err_rank(&g, t) < err_rank(&e, t) => Err(e),
+                        r => r,
+                    },
                     Some(r) => r,
                     None => self.config_cmd(net, dev, t),
                 }
@@ -206,7 +470,7 @@ impl CliSession {
     // ------------------------------------------------------------------
 
     fn user_cmd(&mut self, net: &mut Network, dev: DeviceId, t: &[&str]) -> Res {
-        match pick(t[0], &["enable", "exit", "logout", "ping", "traceroute", "show"])? {
+        match pick(t[0], &["enable", "exit", "logout", "ping", "traceroute", "show", "terminal", "telnet", "ssh", "connect", "disconnect", "resume"])? {
             "enable" => {
                 if net.devices[&dev].enable_secret.is_some() {
                     self.mode = CliMode::EnablePassword;
@@ -219,12 +483,16 @@ impl CliSession {
             "ping" => self.ping(net, dev, t),
             "traceroute" => self.traceroute(net, dev, t),
             "show" => self.show(net, dev, &t[1..]),
-            _ => Err(INVALID.into()),
+            "terminal" => Ok(String::new()),
+            _ => Ok(NO_REMOTE.into()),
         }
     }
 
     fn enable_cmd(&mut self, net: &mut Network, dev: DeviceId, t: &[&str]) -> Res {
-        let cmds = ["configure", "disable", "exit", "logout", "show", "ping", "traceroute", "copy", "write", "clear", "reload", "enable"];
+        let cmds = [
+            "configure", "disable", "exit", "logout", "show", "ping", "traceroute", "copy", "write", "clear", "reload", "enable", "terminal",
+            "clock", "debug", "undebug", "no", "erase", "dir", "telnet", "ssh", "connect", "disconnect", "resume", "setup",
+        ];
         match pick(t[0], &cmds)? {
             "configure" => {
                 if let Some(x) = t.get(1) {
@@ -241,7 +509,29 @@ impl CliSession {
             "show" => self.show(net, dev, &t[1..]),
             "ping" => self.ping(net, dev, t),
             "traceroute" => self.traceroute(net, dev, t),
-            "copy" | "write" => Ok("Building configuration...\n[OK]".into()),
+            "copy" => {
+                let from = pick(arg(t, 1)?, &["running-config", "startup-config", "flash:", "tftp:", "ftp:"])?;
+                let to = pick(arg(t, 2)?, &["running-config", "startup-config", "flash:", "tftp:", "ftp:"])?;
+                match (from, to) {
+                    ("running-config", "startup-config") => Ok("Destination filename [startup-config]? \nBuilding configuration...\n[OK]".into()),
+                    ("startup-config", "running-config") => Ok("% In NPT easy la configurazione in uso e quella di avvio coincidono: non c'è nulla da copiare.".into()),
+                    _ => Ok("% Server TFTP/FTP e file della flash non sono simulati in NPT easy.".into()),
+                }
+            }
+            "write" => match t.get(1).map(|x| pick(x, &["memory", "terminal", "erase"])).transpose()? {
+                Some("terminal") => Ok(self.running_config(net, dev)),
+                Some("erase") => Ok(ERASE.into()),
+                _ => Ok("Building configuration...\n[OK]".into()),
+            },
+            "erase" => {
+                pick(arg(t, 1)?, &["startup-config", "nvram:"])?;
+                Ok(ERASE.into())
+            }
+            "terminal" | "clock" | "undebug" | "no" => Ok(String::new()),
+            "debug" => Ok("% Il debug non è simulato in NPT easy: usa la modalità ⏱ Simulazione per seguire i pacchetti passo passo.".into()),
+            "dir" => Ok(show_flash()),
+            "setup" => Ok("% La configurazione guidata (setup) non è disponibile: usa configure terminal.".into()),
+            "telnet" | "ssh" | "connect" | "disconnect" | "resume" => Ok(NO_REMOTE.into()),
             "reload" => {
                 net.devices.get_mut(&dev).unwrap().state = Default::default();
                 net.invalidate_routing();
@@ -249,9 +539,10 @@ impl CliSession {
                 Ok("Riavvio del dispositivo... tabelle dinamiche azzerate.".into())
             }
             "clear" => {
-                let what = pick(arg(t, 1)?, &["mac", "mac-address-table", "arp-cache", "ip", "access-list"])?;
+                let what = pick(arg(t, 1)?, &["mac", "mac-address-table", "arp-cache", "ip", "access-list", "counters", "cdp"])?;
                 let d = net.devices.get_mut(&dev).unwrap();
                 match what {
+                    "counters" | "cdp" => {}
                     "mac" | "mac-address-table" => d.state.mac_table.clear(),
                     "access-list" => d.state.acl_hits.clear(),
                     "ip" => match pick(arg(t, 2)?, &["nat", "route", "arp"])? {
@@ -328,11 +619,34 @@ impl CliSession {
                 "history",
                 "cdp",
                 "access-lists",
+                "clock",
+                "users",
+                "flash:",
+                "protocols",
+                "controllers",
+                "spanning-tree",
+                "privilege",
+                "hosts",
+                "vtp",
+                "terminal",
+                "sessions",
             ],
         )?;
         let d = &net.devices[&dev];
+        let l2_only = |ok: Res| if d.kind.is_l2() { ok } else { Err(invalid_at(t[0], "Questo comando esiste solo sugli switch.")) };
         match what {
-            "running-config" | "startup-config" => Ok(self.running_config(net, dev)),
+            "running-config" | "startup-config" => match t.get(1) {
+                Some(x) => {
+                    pick(x, &["interface"])?;
+                    let name = t[2..].join("");
+                    if name.is_empty() {
+                        return Err(INCOMPLETE.into());
+                    }
+                    let i = d.iface_by_name(&name).ok_or_else(|| invalid_at(t[2], "Interfaccia inesistente su questo dispositivo."))?;
+                    Ok(self.running_config_iface(net, dev, i))
+                }
+                None => Ok(self.running_config(net, dev)),
+            },
             "version" => Ok(format!(
                 "{} — sistema operativo virtuale NPT easy {}\n{} è attivo da {} tick\n{} interfacce di rete\nConfiguration register is 0x2102",
                 d.kind.model(),
@@ -344,32 +658,59 @@ impl CliSession {
             "history" => Ok(self.history.join("\n")),
             "arp" => Ok(show_arp(net, dev)),
             "mac" | "mac-address-table" => Ok(show_mac(net, dev)),
-            "vlan" => {
-                if !d.kind.is_l2() {
-                    return Err(INVALID.into());
-                }
-                Ok(show_vlan(net, dev))
-            }
+            "vlan" => l2_only(Ok(show_vlan(net, dev))),
             "interfaces" => match t.get(1) {
-                Some(x) if "trunk".starts_with(&x.to_ascii_lowercase()) => Ok(show_trunk(net, dev)),
+                Some(x) if is_kw(x, "trunk", 1) => Ok(show_trunk(net, dev)),
+                Some(x) if is_kw(x, "status", 2) => l2_only(Ok(show_interfaces_status(net, dev))),
+                Some(x) if is_kw(x, "switchport", 2) => l2_only(Ok(show_interfaces_switchport(net, dev))),
                 Some(_) => {
                     let name = t[1..].join("");
-                    let i = d.iface_by_name(&name).ok_or("% Invalid interface")?;
+                    let i = d.iface_by_name(&name).ok_or_else(|| invalid_at(t[1], "Interfaccia inesistente su questo dispositivo."))?;
                     Ok(show_interface(net, dev, i))
                 }
                 None => Ok((0..d.interfaces.len()).map(|i| show_interface(net, dev, i)).collect::<Vec<_>>().join("\n")),
             },
-            "access-lists" => Ok(show_acls(net, dev)),
+            "access-lists" => show_acls(net, dev, t.get(1).copied()),
+            "clock" => Ok(show_clock(net)),
+            "users" => Ok("    Line       User       Host(s)              Idle       Location\n*  0 con 0                idle                 00:00:00".into()),
+            "sessions" => Ok("% No connections open".into()),
+            "terminal" => Ok("Line 0, Location: \"\", Type: \"\"\nLength: 24 lines, Width: 80 columns".into()),
+            "flash:" => Ok(show_flash()),
+            "protocols" => Ok(show_protocols(net, dev)),
+            "controllers" => Ok(show_controllers(net, dev)),
+            "spanning-tree" => l2_only(Ok(show_spanning_tree(net, dev))),
+            "vtp" => l2_only(Ok(format!(
+                "VTP Version capable             : 1 to 2\nVTP version running             : 1\nVTP Domain Name                 : \nVTP Pruning Mode                : Disabled\n\
+                 VTP Operating Mode              : Transparent\nMaximum VLANs supported locally : 1005\nNumber of existing VLANs        : {}\n\
+                 (VTP non è simulato in NPT easy: le VLAN si creano su ogni switch)",
+                d.vlans.len()
+            ))),
+            "privilege" => Ok(format!("Current privilege level is {}", if self.mode == CliMode::User { 1 } else { 15 })),
+            "hosts" => Ok(format!(
+                "Default domain is not set\nName/address lookup uses domain service\nName servers are {}",
+                d.dns_server.map(|g| g.to_string()).unwrap_or("255.255.255.255".into())
+            )),
             "ipv6" => match pick(arg(t, 1)?, &["interface", "route", "neighbors"])? {
                 "interface" => Ok(show_ipv6_int_brief(net, dev)),
                 "route" => Ok(show_ipv6_route(net, dev)),
                 _ => Ok(show_ipv6_neighbors(net, dev)),
             },
-            "ip" => match pick(arg(t, 1)?, &["interface", "route", "arp", "dhcp", "protocols", "rip", "access-lists", "nat"])? {
-                "interface" => Ok(show_ip_int_brief(net, dev)),
+            "ip" => match pick(
+                arg(t, 1)?,
+                &["interface", "route", "arp", "dhcp", "protocols", "rip", "access-lists", "nat", "ospf", "eigrp", "bgp", "ssh"],
+            )? {
+                "interface" => match t.get(2) {
+                    Some(x) if is_kw(x, "brief", 1) => Ok(show_ip_int_brief(net, dev)),
+                    Some(_) => {
+                        let name = t[2..].join("");
+                        let i = d.iface_by_name(&name).ok_or_else(|| invalid_at(t[2], "Interfaccia inesistente: scrivi brief oppure il nome di un'interfaccia."))?;
+                        Ok(show_ip_interface(net, dev, i))
+                    }
+                    None => Ok((0..d.interfaces.len()).map(|i| show_ip_interface(net, dev, i)).collect::<Vec<_>>().join("\n")),
+                },
                 "protocols" => Ok(show_ip_protocols(net, dev)),
                 "rip" => Ok(show_rip_database(net, dev)),
-                "access-lists" => Ok(show_acls(net, dev)),
+                "access-lists" => show_acls(net, dev, t.get(2).copied()),
                 "nat" => match pick(arg(t, 2)?, &["translations", "statistics"])? {
                     "translations" => Ok(show_nat_translations(net, dev)),
                     _ => Ok(show_nat_statistics(net, dev)),
@@ -378,18 +719,47 @@ impl CliSession {
                     if d.kind.is_l2() {
                         return Ok(format!("Default gateway is {}", d.gateway.map(|g| g.to_string()).unwrap_or("not set".into())));
                     }
-                    Ok(show_ip_route(net, dev))
+                    let full = show_ip_route(net, dev);
+                    let Some(x) = t.get(2) else { return Ok(full) };
+                    let code = match pick(x, &["connected", "static", "rip"])? {
+                        "connected" => ["C", "L"],
+                        "static" => ["S", "S"],
+                        _ => ["R", "R"],
+                    };
+                    let body: Vec<&str> = full.lines().filter(|l| code.iter().any(|c| l.starts_with(c))).collect();
+                    Ok(body.join("\n"))
                 }
                 "arp" => Ok(show_arp(net, dev)),
                 "dhcp" => match pick(arg(t, 2)?, &["binding", "pool"])? {
                     "binding" => Ok(show_dhcp_binding(net, dev)),
                     _ => Ok(show_dhcp_pool(net, dev)),
                 },
-                _ => Err(INVALID.into()),
+                "ssh" => Ok("SSH Disabled - version 1.99\n% Le connessioni SSH non sono simulate in NPT easy.".into()),
+                p => Ok(format!("% Il protocollo {} non è disponibile in NPT easy: c'è RIP (show ip protocols, show ip rip database).", p.to_uppercase())),
             },
             "cdp" => Ok(show_neighbors(net, dev)),
             _ => Err(INVALID.into()),
         }
+    }
+
+    /// `show running-config interface NOME`
+    fn running_config_iface(&self, net: &Network, dev: DeviceId, i: usize) -> String {
+        let full = self.running_config(net, dev);
+        let head = format!("interface {}", net.devices[&dev].interfaces[i].name);
+        let mut block = Vec::new();
+        let mut inside = false;
+        for l in full.lines() {
+            if l == head {
+                inside = true;
+            } else if inside && !l.starts_with(' ') {
+                break;
+            }
+            if inside {
+                block.push(l);
+            }
+        }
+        let body = block.join("\n");
+        format!("Building configuration...\n\nCurrent configuration : {} bytes\n!\n{body}\nend", body.len() + 1)
     }
 
     fn running_config(&self, net: &Network, dev: DeviceId) -> String {
@@ -586,7 +956,8 @@ impl CliSession {
         };
         let cmds = [
             "hostname", "interface", "ip", "ipv6", "vlan", "enable", "banner", "service", "line", "username", "router", "access-list",
-            "spanning-tree", "cdp",
+            "spanning-tree", "cdp", "aaa", "boot", "clock", "config-register", "crypto", "license", "logging", "login", "mac-address-table",
+            "ntp", "privilege", "security", "secure", "snmp-server", "tacacs-server", "radius-server", "vtp",
         ];
         let is_l2 = net.devices[&dev].kind.is_l2();
         match pick(t[0], &cmds)? {
@@ -629,7 +1000,14 @@ impl CliSession {
                 let ifs = if pick(rest[0], &["range"]).is_ok() && rest[0].len() >= 2 {
                     parse_range(net, dev, &rest[1..].join(" "))?
                 } else {
-                    vec![self.resolve_iface(net, dev, &rest.join(""))?]
+                    let i = self.resolve_iface(net, dev, &rest.join("")).map_err(|e| {
+                        if e == "% Invalid interface" {
+                            invalid_at(rest[0], "Interfaccia inesistente su questo dispositivo: digita interface ? per l'elenco.")
+                        } else {
+                            e
+                        }
+                    })?;
+                    vec![i]
                 };
                 self.mode = CliMode::Iface(ifs);
                 Ok(String::new())
@@ -637,7 +1015,7 @@ impl CliSession {
             "ip" => self.ip_global(net, dev, &t[1..], neg),
             "vlan" => {
                 if !is_l2 {
-                    return Err(INVALID.into());
+                    return Err(invalid_at(t[0], "Le VLAN si creano sugli switch. Sul router si usano le sottointerfacce: interface g0/0.10 e encapsulation dot1Q 10"));
                 }
                 let ids = parse_vlan_list(arg(t, 1)?).map_err(|e| format!("% {e}"))?;
                 let d = net.devices.get_mut(&dev).unwrap();
@@ -692,10 +1070,12 @@ impl CliSession {
                 Ok(String::new())
             }
             // Comandi accettati ma non ancora simulati.
-            "service" | "username" | "spanning-tree" | "cdp" => Ok(String::new()),
+            "service" | "username" | "spanning-tree" | "cdp" | "aaa" | "boot" | "clock" | "config-register" | "crypto" | "license"
+            | "logging" | "login" | "mac-address-table" | "ntp" | "privilege" | "security" | "secure" | "snmp-server" | "tacacs-server"
+            | "radius-server" | "vtp" => Ok(String::new()),
             "router" => {
                 if !net.devices[&dev].kind.is_router() {
-                    return Err(INVALID.into());
+                    return Err(invalid_at(t[0], "Il routing dinamico si configura sui router."));
                 }
                 match pick(arg(t, 1)?, &["rip", "ospf", "eigrp", "bgp"])? {
                     "rip" => {
@@ -715,19 +1095,33 @@ impl CliSession {
             }
             "access-list" => {
                 if !net.devices[&dev].kind.is_router() {
-                    return Err(INVALID.into());
+                    return Err(invalid_at(t[0], "Le ACL si configurano sui router."));
                 }
-                let name = arg(t, 1)?.to_string();
-                let extended = numbered_kind(&name).ok_or("% Numero di ACL non valido (1-99 standard, 100-199 estese)")?;
+                let name_tok = t.get(1).copied().ok_or_else(|| {
+                    format!("{INCOMPLETE}\n% Scrivi il numero dell'ACL: 1-99 standard (solo origine), 100-199 estesa. Esempio: access-list 110 deny ip ORIGINE DESTINAZIONE")
+                })?;
+                let name = name_tok.to_string();
+                let extended = numbered_kind(&name).ok_or_else(|| {
+                    invalid_at(
+                        name_tok,
+                        "Numero di ACL non valido: 1-99 o 1300-1999 per le standard, 100-199 o 2000-2699 per le estese.\n  Le ACL con nome si creano con: ip access-list standard|extended NOME",
+                    )
+                })?;
                 let d = net.devices.get_mut(&dev).unwrap();
                 if neg {
                     d.acls.remove(&name);
                     d.state.acl_hits.retain(|(n, _), _| *n != name);
                     return Ok(String::new());
                 }
-                let rule = parse_rule(extended, &t[2..])?;
+                if t.len() == 2 {
+                    return Err(format!("{INCOMPLETE}\n% Dopo il numero scrivi permit, deny o remark (access-list {name} ? mostra le opzioni)."));
+                }
+                if d.acls.get(&name).is_some_and(|a| a.extended != extended) {
+                    return Err(format!("% L'ACL {name} esiste già con un altro tipo"));
+                }
+                let (rule, warn) = parse_rule_warn(extended, &t[2..])?;
                 d.acls.entry(name).or_insert_with(|| Acl { extended, rules: vec![] }).insert(None, rule)?;
-                Ok(String::new())
+                Ok(warn.join("\n"))
             }
             "ipv6" => {
                 let kind = net.devices[&dev].kind;
@@ -810,6 +1204,17 @@ impl CliSession {
 
     fn ip_global(&mut self, net: &mut Network, dev: DeviceId, t: &[&str], neg: bool) -> Res {
         let kind = net.devices[&dev].kind;
+        // Comandi d'interfaccia scritti in configurazione globale: errore con spiegazione.
+        if let Some(x) = t.first().filter(|_| !matches!(self.mode, CliMode::Iface(_))) {
+            for kw in ["address", "access-group", "helper-address"] {
+                if is_kw(x, kw, 3) {
+                    return Err(invalid_at(
+                        x,
+                        &format!("ip {kw} si configura dentro l'interfaccia: prima interface NOME (es. interface g0/0), poi ip {kw} …"),
+                    ));
+                }
+            }
+        }
         let sub = pick(
             arg(t, 0)?,
             &[
@@ -824,10 +1229,20 @@ impl CliSession {
                 "http",
                 "nat",
                 "access-list",
+                "host",
+                "classless",
+                "cef",
+                "default-network",
+                "forward-protocol",
+                "ftp",
+                "local",
+                "tcp",
+                "subnet-zero",
+                "source-route",
             ],
         )?;
-        if matches!(sub, "nat" | "access-list") && !kind.is_router() {
-            return Err(INVALID.into());
+        if matches!(sub, "nat" | "access-list" | "dhcp" | "route") && !kind.is_router() {
+            return Err(invalid_at(t[0], if sub == "route" { "Sullo switch si usa ip default-gateway IP." } else { "Questo comando si usa sui router." }));
         }
         if sub == "nat" {
             return self.ip_nat(net, dev, &t[1..], neg);
@@ -858,9 +1273,6 @@ impl CliSession {
                 Ok(String::new())
             }
             "route" => {
-                if !kind.is_router() {
-                    return Err(INVALID.into());
-                }
                 let net_ip = parse_ip(arg(t, 1)?)?;
                 let prefix = parse_mask(arg(t, 2)?)?;
                 let network = Ipv4Cidr::new(net_ip, prefix).as_network();
@@ -881,7 +1293,7 @@ impl CliSession {
             }
             "default-gateway" => {
                 if !kind.is_l2() {
-                    return Err(INVALID.into());
+                    return Err(invalid_at(t[0], "Sul router la rotta di default si scrive: ip route 0.0.0.0 0.0.0.0 NEXT-HOP"));
                 }
                 d.gateway = if neg { None } else { Some(parse_ip(arg(t, 1)?)?) };
                 Ok(String::new())
@@ -891,9 +1303,6 @@ impl CliSession {
                 Ok(String::new())
             }
             "dhcp" => {
-                if !kind.is_router() {
-                    return Err(INVALID.into());
-                }
                 match pick(arg(t, 1)?, &["pool", "excluded-address"])? {
                     "pool" => {
                         let name = arg(t, 2)?.to_string();
@@ -941,7 +1350,9 @@ impl CliSession {
             t[0],
             &[
                 "shutdown", "ip", "ipv6", "description", "switchport", "encapsulation", "speed", "duplex", "spanning-tree", "cdp", "mdix",
-                "clock", "bandwidth",
+                "clock", "bandwidth", "arp", "delay", "mac-address", "mtu", "standby", "keepalive", "hold-queue", "tx-ring-limit",
+                "service-policy", "fair-queue", "custom-queue-list", "priority-group", "pppoe", "crypto", "zone-member", "frame-relay", "ppp",
+                "tunnel", "channel-group", "channel-protocol", "storm-control", "power", "negotiation", "load-interval", "media-type",
             ],
         )?;
         let mut out = String::new();
@@ -956,26 +1367,42 @@ impl CliSession {
                 "description" => d.interfaces[i].description = if neg { String::new() } else { t[1..].join(" ") },
                 "ip" => {
                     if kind.is_l2() && is_phys {
-                        return Err(INVALID.into());
+                        return Err(invalid_at(
+                            t[0],
+                            "Le porte dello switch lavorano a livello 2: l'indirizzo IP di gestione va sull'interfaccia Vlan1 (interface vlan 1).",
+                        ));
                     }
-                    match pick(arg(t, 1)?, &["address", "helper-address", "access-group", "nat"])? {
+                    let ip_sub = [
+                        "address", "helper-address", "access-group", "nat", "proxy-arp", "mtu", "ospf", "split-horizon", "summary-address",
+                        "hello-interval", "inspect", "ips", "virtual-reassembly", "redirects", "unreachables", "directed-broadcast", "tcp",
+                        "rip", "dhcp", "route-cache", "mask-reply", "verify",
+                    ];
+                    match pick(arg(t, 1)?, &ip_sub)? {
                         "access-group" => {
                             if !kind.is_router() {
-                                return Err(INVALID.into());
+                                return Err(invalid_at(t[1], "Le ACL si applicano alle interfacce dei router."));
                             }
                             if neg && t.len() <= 2 {
                                 d.interfaces[i].acl_in = None;
                                 d.interfaces[i].acl_out = None;
                                 continue;
                             }
-                            let name = arg(t, 2)?.to_string();
-                            let dir = t.get(3).map(|x| pick(x, &["in", "out"])).transpose()?.unwrap_or("in");
+                            let name = t.get(2).copied().ok_or_else(|| {
+                                format!("{INCOMPLETE}\n% Scrivi il numero o il nome dell'ACL e la direzione: ip access-group 110 in (oppure out)")
+                            })?;
+                            let dir = match t.get(3) {
+                                Some(x) => pick(x, &["in", "out"]).map_err(|_| invalid_at(x, "La direzione è in (pacchetti che entrano) oppure out (pacchetti che escono)."))?,
+                                None => "in",
+                            };
+                            if !neg && !d.acls.contains_key(name) && !out.contains(name) {
+                                out = format!("% Attenzione: l'ACL {name} non esiste ancora. Finché non la crei, l'interfaccia lascia passare tutto.");
+                            }
                             let slot = if dir == "in" { &mut d.interfaces[i].acl_in } else { &mut d.interfaces[i].acl_out };
-                            *slot = if neg { None } else { Some(name) };
+                            *slot = if neg { None } else { Some(name.to_string()) };
                         }
                         "nat" => {
                             if !kind.is_router() {
-                                return Err(INVALID.into());
+                                return Err(invalid_at(t[1], "Il NAT si configura sui router."));
                             }
                             d.interfaces[i].nat = match (neg, pick(arg(t, 2)?, &["inside", "outside"])?) {
                                 (true, _) => NatSide::None,
@@ -1005,12 +1432,13 @@ impl CliSession {
                             d.interfaces[i].ip = Some(cidr);
                             d.interfaces[i].dhcp_client = false;
                         }
-                        _ => d.interfaces[i].helper = if neg { None } else { Some(parse_ip(arg(t, 2)?)?) },
+                        "helper-address" => d.interfaces[i].helper = if neg { None } else { Some(parse_ip(arg(t, 2)?)?) },
+                        _ => {} // proxy-arp, mtu, ospf, ...: accettati
                     }
                 }
                 "ipv6" => {
                     if kind.is_l2() && is_phys {
-                        return Err(INVALID.into());
+                        return Err(invalid_at(t[0], "Le porte dello switch lavorano a livello 2: gli indirizzi vanno sull'interfaccia Vlan1."));
                     }
                     let ifc = &mut d.interfaces[i];
                     match pick(arg(t, 1)?, &["address", "enable", "nd", "rip", "ospf"])? {
@@ -1085,10 +1513,14 @@ impl CliSession {
                 }
                 "switchport" => {
                     if !kind.is_l2() || !is_phys {
-                        return Err(INVALID.into());
+                        return Err(invalid_at(
+                            t[0],
+                            if kind.is_l2() { "switchport si usa sulle porte fisiche dello switch, non sulle interfacce Vlan." } else { "switchport si usa sulle porte degli switch. Sul router per le VLAN usa le sottointerfacce (interface g0/0.10, encapsulation dot1Q 10)." },
+                        ));
                     }
                     let sp = &mut d.interfaces[i].switchport;
-                    match pick(arg(t, 1)?, &["mode", "access", "trunk", "nonegotiate", "port-security"])? {
+                    match pick(arg(t, 1)?, &["mode", "access", "trunk", "nonegotiate", "port-security", "voice", "protected", "host", "priority", "block"])? {
+                        "host" => sp.mode = PortMode::Access,
                         "mode" => {
                             sp.mode = match pick(arg(t, 2)?, &["access", "trunk", "dynamic"])? {
                                 "trunk" if !neg => PortMode::Trunk,
@@ -1255,9 +1687,9 @@ impl CliSession {
         if t.is_empty() {
             return Err(INCOMPLETE.into());
         }
-        let rule = parse_rule(extended, t)?;
+        let (rule, warn) = parse_rule_warn(extended, t)?;
         acl.insert(seq, rule)?;
-        Ok(String::new())
+        Ok(warn.join("\n"))
     }
 
     /// `ip nat pool ...`, `ip nat inside source ...`
@@ -1326,7 +1758,9 @@ impl CliSession {
 
     fn vlan_cmd(&mut self, net: &mut Network, dev: DeviceId, vlans: Vec<u16>, t: &[&str]) -> Res {
         let (neg, t) = if t[0].eq_ignore_ascii_case("no") && t.len() > 1 { (true, &t[1..]) } else { (false, t) };
-        pick(t[0], &["name"])?;
+        if pick(t[0], &["name", "state", "shutdown", "mtu"])? != "name" {
+            return Ok(String::new());
+        }
         let d = net.devices.get_mut(&dev).unwrap();
         for v in vlans {
             let name = if neg { format!("VLAN{v:04}") } else { t[1..].join("_") };
@@ -1340,7 +1774,7 @@ impl CliSession {
 
     fn dhcp_cmd(&mut self, net: &mut Network, dev: DeviceId, pool: String, t: &[&str]) -> Res {
         let (neg, t) = if t[0].eq_ignore_ascii_case("no") && t.len() > 1 { (true, &t[1..]) } else { (false, t) };
-        let cmd = pick(t[0], &["network", "default-router", "dns-server", "domain-name", "lease"])?;
+        let cmd = pick(t[0], &["network", "default-router", "dns-server", "domain-name", "lease", "option", "netbios-name-server"])?;
         let d = net.devices.get_mut(&dev).unwrap();
         let p = d.dhcp_pools.iter_mut().find(|p| p.name == pool).ok_or("% pool inesistente")?;
         match cmd {
@@ -1360,128 +1794,18 @@ impl CliSession {
     }
 
     fn line_cmd(&mut self, t: &[&str]) -> Res {
-        pick(t[0], &["password", "login", "transport", "exec-timeout", "logging"])?;
+        let t = if is_kw(t[0], "no", 2) && t.len() > 1 { &t[1..] } else { t };
+        pick(
+            t[0],
+            &[
+                "password", "login", "transport", "exec-timeout", "logging", "access-class", "databits", "flowcontrol", "history", "ipv6",
+                "motd-banner", "parity", "privilege", "session-limit", "speed", "stopbits", "exec", "autocommand", "escape-character",
+                "absolute-timeout", "length", "width",
+            ],
+        )?;
         Ok(String::new())
     }
 
-    // ------------------------------------------------------------------
-    // Help contestuale
-    // ------------------------------------------------------------------
-
-    fn help(&self, net: &Network, dev: DeviceId, prefix: &str) -> String {
-        let is_l2 = net.devices[&dev].kind.is_l2();
-        let list: Vec<(&str, &str)> = match &self.mode {
-            CliMode::User => vec![
-                ("enable", "Entra in modalità privilegiata"),
-                ("exit", "Chiude la sessione"),
-                ("ping", "Invia messaggi ICMP echo"),
-                ("show", "Mostra informazioni sul dispositivo"),
-                ("traceroute", "Mostra il percorso verso una destinazione"),
-            ],
-            CliMode::Enable => vec![
-                ("clear", "Azzera tabelle (mac address-table, arp-cache)"),
-                ("configure", "Entra in modalità di configurazione (configure terminal)"),
-                ("copy", "Salva la configurazione (copy running-config startup-config)"),
-                ("disable", "Torna alla modalità utente"),
-                ("ping", "Invia messaggi ICMP echo"),
-                ("reload", "Riavvia il dispositivo"),
-                ("show", "Mostra informazioni sul dispositivo"),
-                ("traceroute", "Mostra il percorso verso una destinazione"),
-                ("write", "Salva la configurazione"),
-            ],
-            CliMode::Config => {
-                let mut v = vec![
-                    ("banner", "Messaggio di benvenuto (banner motd #testo#)"),
-                    ("do", "Esegue un comando della modalità privilegiata"),
-                    ("enable", "Password della modalità privilegiata (enable secret)"),
-                    ("end", "Torna alla modalità privilegiata"),
-                    ("exit", "Esce dalla modalità di configurazione"),
-                    ("hostname", "Imposta il nome del dispositivo"),
-                    ("interface", "Configura un'interfaccia (anche interface range)"),
-                    ("ip", "Comandi IP (route, dhcp, default-gateway, name-server)"),
-                    ("line", "Configura console e terminali virtuali"),
-                    ("no", "Annulla un comando"),
-                ];
-                if is_l2 {
-                    v.push(("vlan", "Crea una VLAN e entra nella sua configurazione"));
-                } else {
-                    v.push(("access-list", "ACL numerata: access-list 10 permit 192.168.1.0 0.0.0.255"));
-                    v.push(("ipv6", "ipv6 unicast-routing | ipv6 route <prefisso> <next-hop>"));
-                    v.push(("router", "Routing dinamico: router rip"));
-                }
-                v.sort();
-                v
-            }
-            CliMode::Iface(_) => {
-                let mut v = vec![
-                    ("description", "Descrizione dell'interfaccia"),
-                    ("exit", "Torna alla configurazione globale"),
-                    ("ip", "ip address <ip> <mask> | ip address dhcp | ip helper-address <ip>"),
-                    ("no", "Annulla un comando"),
-                    ("shutdown", "Spegne l'interfaccia (no shutdown la accende)"),
-                ];
-                v.push(("ipv6", "ipv6 address <ip>/<len> [eui-64|link-local] | autoconfig | ipv6 enable"));
-                if is_l2 {
-                    v.push(("switchport", "mode access|trunk, access vlan N, trunk native|allowed vlan"));
-                } else {
-                    v.push(("clock", "clock rate <bps> (interfacce seriali)"));
-                    v.push(("encapsulation", "encapsulation dot1Q <vlan> [native] (sottointerfacce)"));
-                    v[2].1 = "ip address | helper-address | access-group <acl> in|out | nat inside|outside";
-                }
-                v.sort();
-                v
-            }
-            CliMode::Router => vec![
-                ("auto-summary", "Riassume le reti ai confini classful (no auto-summary per disattivare)"),
-                ("default-information", "default-information originate: annuncia la rotta di default"),
-                ("exit", "Torna alla configurazione globale"),
-                ("network", "Attiva RIP sulle interfacce della rete classful (network 10.0.0.0)"),
-                ("no", "Annulla un comando"),
-                ("passive-interface", "Non invia aggiornamenti su un'interfaccia"),
-                ("redistribute", "redistribute static|connected: annuncia le rotte statiche o connesse"),
-                ("version", "Versione di RIP (1 o 2)"),
-            ],
-            CliMode::Acl { extended: false, .. } => vec![
-                ("deny", "deny <origine> — origine: any | host A | A wildcard"),
-                ("exit", "Torna alla configurazione globale"),
-                ("no", "no <seq>: elimina una regola"),
-                ("permit", "permit <origine>"),
-                ("remark", "Commento"),
-            ],
-            CliMode::Acl { extended: true, .. } => vec![
-                ("deny", "deny <ip|icmp|udp|tcp> <origine> [eq porta] <destinazione> [eq porta] [echo|echo-reply]"),
-                ("exit", "Torna alla configurazione globale"),
-                ("no", "no <seq>: elimina una regola"),
-                ("permit", "permit <protocollo> <origine> <destinazione> ..."),
-                ("remark", "Commento"),
-            ],
-            CliMode::Vlan(_) => vec![("name", "Nome della VLAN"), ("exit", "Torna alla configurazione globale")],
-            CliMode::DhcpPool(_) => vec![
-                ("default-router", "Gateway assegnato ai client"),
-                ("dns-server", "Server DNS assegnato ai client"),
-                ("exit", "Torna alla configurazione globale"),
-                ("network", "Rete del pool (network <ip> <mask>)"),
-            ],
-            CliMode::Line => vec![("password", "Password della linea"), ("login", "Richiede la password"), ("exit", "Esce")],
-            CliMode::EnablePassword => vec![],
-        };
-        if prefix.contains(' ') {
-            if prefix.to_ascii_lowercase().starts_with("sh") {
-                return "  access-lists  arp  cdp  interfaces  ip  ipv6  mac-address-table  running-config  version  vlan  history\n  ip: interface brief | route | protocols | rip database | arp | dhcp binding | dhcp pool | nat translations | access-lists\n  ipv6: interface brief | route | neighbors".into();
-            }
-            return "  <argomento>  vedi l'help del comando".into();
-        }
-        let p = prefix.to_ascii_lowercase();
-        let mut out = String::new();
-        for (c, h) in list.iter().filter(|(c, _)| c.starts_with(&p)) {
-            let _ = writeln!(out, "  {c:<14} {h}");
-        }
-        if out.is_empty() {
-            INVALID.to_string()
-        } else {
-            out
-        }
-    }
 }
 
 // ----------------------------------------------------------------------
@@ -1782,10 +2106,15 @@ fn show_rip_database(net: &Network, dev: DeviceId) -> String {
     s
 }
 
-fn show_acls(net: &Network, dev: DeviceId) -> String {
+fn show_acls(net: &Network, dev: DeviceId, only: Option<&str>) -> Res {
     let d = &net.devices[&dev];
+    if let Some(n) = only {
+        if !d.acls.contains_key(n) {
+            return Ok(String::new());
+        }
+    }
     let mut s = String::new();
-    for (name, acl) in &d.acls {
+    for (name, acl) in d.acls.iter().filter(|(n, _)| only.is_none_or(|o| o == n.as_str())) {
         let kind = if acl.extended { "Extended" } else { "Standard" };
         let _ = writeln!(s, "{kind} IP access list {name}");
         for (i, r) in acl.rules.iter().enumerate() {
@@ -1795,7 +2124,7 @@ fn show_acls(net: &Network, dev: DeviceId) -> String {
             let _ = writeln!(s, "    {seq} {}{m}", r.text(acl.extended));
         }
     }
-    s
+    Ok(s)
 }
 
 fn show_nat_translations(net: &Network, dev: DeviceId) -> String {
@@ -1889,4 +2218,137 @@ fn show_ipv6_neighbors(net: &Network, dev: DeviceId) -> String {
         let _ = writeln!(s, "{:<42}{:<4}{:<16}{:<6}{}", up6(*ip), "0", mac.to_string(), "REACH", ifn);
     }
     s
+}
+
+/// `show ip interface [NOME]`: dettagli IP, comprese le ACL applicate.
+fn show_ip_interface(net: &Network, dev: DeviceId, i: usize) -> String {
+    let d = &net.devices[&dev];
+    let ifc = &d.interfaces[i];
+    let (st, proto) = net.port_status(Endpoint { device: dev, iface: i });
+    let mut s = format!("{} is {st}, line protocol is {proto}\n", ifc.name);
+    let Some(ip) = ifc.ip else {
+        s.push_str("  Internet protocol processing disabled\n");
+        return s;
+    };
+    let not_set = |x: &Option<String>| x.clone().unwrap_or_else(|| "not set".into());
+    let _ = writeln!(s, "  Internet address is {ip}");
+    s.push_str("  Broadcast address is 255.255.255.255\n");
+    let _ = writeln!(s, "  Address determined by {}", if ifc.dhcp_client { "DHCP" } else { "setup command" });
+    s.push_str("  MTU is 1500 bytes\n");
+    let _ = writeln!(s, "  Helper address is {}", ifc.helper.map(|h| h.to_string()).unwrap_or("not set".into()));
+    s.push_str("  Directed broadcast forwarding is disabled\n");
+    let _ = writeln!(s, "  Outgoing access list is {}", not_set(&ifc.acl_out));
+    let _ = writeln!(s, "  Inbound  access list is {}", not_set(&ifc.acl_in));
+    s.push_str("  Proxy ARP is enabled\n  Security level is default\n  Split horizon is enabled\n");
+    s.push_str("  ICMP redirects are always sent\n  ICMP unreachables are always sent\n  ICMP mask replies are never sent\n");
+    match ifc.nat {
+        NatSide::Inside => s.push_str("  IP NAT inside\n"),
+        NatSide::Outside => s.push_str("  IP NAT outside\n"),
+        NatSide::None => {}
+    }
+    s
+}
+
+/// `show interfaces status` (switch)
+fn show_interfaces_status(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = format!("{:<10}{:<19}{:<13}{:<11}{:<8}{:<6}{}\n", "Port", "Name", "Status", "Vlan", "Duplex", "Speed", "Type");
+    for (i, ifc) in d.interfaces.iter().enumerate().filter(|(_, i)| i.is_physical()) {
+        let (st, proto) = net.port_status(Endpoint { device: dev, iface: i });
+        let status = if st == "administratively down" { "disabled" } else if proto == "up" { "connected" } else { "notconnect" };
+        let vlan = if ifc.switchport.mode == PortMode::Trunk { "trunk".to_string() } else { ifc.switchport.access_vlan.to_string() };
+        let ty = if ifc.is_gigabit() { "10/100/1000BaseTX" } else { "10/100BaseTX" };
+        let desc: String = ifc.description.chars().take(18).collect();
+        let _ = writeln!(s, "{:<10}{:<19}{:<13}{:<11}{:<8}{:<6}{}", short_iface_name(&ifc.name), desc, status, vlan, "auto", "auto", ty);
+    }
+    s
+}
+
+/// `show interfaces switchport` (switch)
+fn show_interfaces_switchport(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let vname = |v: u16| d.vlans.get(&v).map(|n| format!("{v} ({n})")).unwrap_or_else(|| format!("{v} (Inactive)"));
+    let mut out = Vec::new();
+    for (i, ifc) in d.interfaces.iter().enumerate().filter(|(_, i)| i.is_physical()) {
+        let sp = &ifc.switchport;
+        let up = net.port_status(Endpoint { device: dev, iface: i }).1 == "up";
+        let (admin, oper) = match sp.mode {
+            PortMode::Access => ("static access", if up { "static access" } else { "down" }),
+            PortMode::Trunk => ("trunk", if up { "trunk" } else { "down" }),
+        };
+        let allowed = sp.allowed.as_ref().map(|a| format_vlan_list(a)).unwrap_or_else(|| "ALL".into());
+        out.push(format!(
+            "Name: {}\nSwitchport: Enabled\nAdministrative Mode: {admin}\nOperational Mode: {oper}\nAdministrative Trunking Encapsulation: dot1q\n\
+             Negotiation of Trunking: Off\nAccess Mode VLAN: {}\nTrunking Native Mode VLAN: {}\nTrunking VLANs Enabled: {allowed}\nVoice VLAN: none\n",
+            short_iface_name(&ifc.name),
+            vname(sp.access_vlan),
+            vname(sp.native_vlan),
+        ));
+    }
+    out.join("\n")
+}
+
+/// `show spanning-tree` (switch): ruolo e stato delle porte attive.
+fn show_spanning_tree(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = String::from("VLAN0001\n  Spanning tree enabled protocol ieee\n");
+    let _ = writeln!(s, "  Bridge ID  Priority    32769  (priority 32768 sys-id-ext 1)\n             Address     {}", net.bridge_id(dev));
+    s.push_str("  (NPT easy: un solo albero per tutte le VLAN, ricalcolato a ogni cambiamento)\n\n");
+    let _ = writeln!(s, "{:<17}{:<5}{:<4}{:<10}{:<9}{}", "Interface", "Role", "Sts", "Cost", "Prio.Nbr", "Type");
+    s.push_str("---------------- ---- --- --------- -------- --------------------------------\n");
+    for (i, ifc) in d.interfaces.iter().enumerate().filter(|(_, i)| i.is_physical()) {
+        let ep = Endpoint { device: dev, iface: i };
+        if net.port_status(ep).1 != "up" {
+            continue;
+        }
+        let (role, sts) = if net.port_blocked(ep) { ("Altn", "BLK") } else { ("Desg", "FWD") };
+        let cost = if ifc.is_gigabit() { 4 } else { 19 };
+        let _ = writeln!(s, "{:<17}{:<5}{:<4}{:<10}{:<9}{}", short_iface_name(&ifc.name), role, sts, cost, format!("128.{}", i + 1), "P2p");
+    }
+    s
+}
+
+/// `show protocols`
+fn show_protocols(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = String::from("Global values:\n  Internet Protocol routing is enabled\n");
+    if d.rip.is_some() {
+        s.push_str("  Routing Protocol is \"rip\"\n");
+    }
+    for (i, ifc) in d.interfaces.iter().enumerate() {
+        let (st, proto) = net.port_status(Endpoint { device: dev, iface: i });
+        let _ = writeln!(s, "{} is {st}, line protocol is {proto}", ifc.name);
+        if let Some(ip) = ifc.ip {
+            let _ = writeln!(s, "  Internet address is {ip}");
+        }
+    }
+    s
+}
+
+/// `show controllers`: tipo di cavo e clock sulle porte seriali.
+fn show_controllers(net: &Network, dev: DeviceId) -> String {
+    let d = &net.devices[&dev];
+    let mut s = String::new();
+    for (i, ifc) in d.interfaces.iter().enumerate() {
+        if ifc.is_serial() {
+            let cable = if net.peer_of(Endpoint { device: dev, iface: i }).is_some() { "DCE V.35, clock rate 2000000" } else { "No cable attached" };
+            let _ = writeln!(s, "Interface {}\nHardware is PowerQUICC MPC860\n{cable}\n", ifc.name);
+        } else if ifc.is_physical() {
+            let _ = writeln!(s, "Interface {}\nHardware is NPT virtual Ethernet, address is {}\n", ifc.name, ifc.mac);
+        }
+    }
+    s
+}
+
+fn show_clock(net: &Network) -> String {
+    let secs = net.tick / 10;
+    format!("*{:02}:{:02}:{:02}.000 UTC Mon Mar 1 1993", secs / 3600 % 24, secs / 60 % 60, secs % 60)
+}
+
+fn show_flash() -> String {
+    format!(
+        "Directory of flash:/\n\n    1  -rw-    33591768          <no date>  npt-easy-universalk9-mz.SPA.{}.bin\n\n\
+         255744000 bytes total (222152232 bytes free)",
+        env!("CARGO_PKG_VERSION")
+    )
 }

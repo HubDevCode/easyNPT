@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 impl Network {
     /// Bridge ID: MAC più basso tra le interfacce del dispositivo (la priorità è uguale per tutti).
-    fn bridge_id(&self, dev: DeviceId) -> Mac {
+    pub(crate) fn bridge_id(&self, dev: DeviceId) -> Mac {
         self.devices[&dev].interfaces.iter().map(|i| i.mac).min().unwrap_or(Mac::BROADCAST)
     }
 
