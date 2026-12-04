@@ -44,6 +44,8 @@ struct Console {
     history: Vec<String>,
     hist_pos: Option<usize>,
     focus: bool,
+    /// Al prossimo disegno porta il cursore in fondo alla riga (dopo Tab o `?`).
+    cursor_end: bool,
 }
 
 pub struct DevWin {
@@ -216,12 +218,12 @@ impl DevWin {
 
     /// Esegue comandi IOS di configurazione e li registra nel log "comandi equivalenti".
     fn run_ios(&mut self, net: &mut Network, id: DeviceId, cmds: &[String]) -> bool {
-        let mut s = CliSession { mode: CliMode::Config, history: Vec::new() };
+        let mut s = CliSession::config_session();
         let mut errors = Vec::new();
         for c in cmds {
             let out = s.execute(net, id, c);
             self.ios_log.push(c.clone());
-            if out.starts_with('%') && !out.contains("Creating vlan") {
+            if npt_core::cli::is_error(&out) {
                 errors.push(format!("{c}: {out}"));
             }
         }
@@ -1010,10 +1012,20 @@ impl NptApp {
     fn cli_tab(&mut self, ui: &mut egui::Ui, id: DeviceId, w: &mut DevWin) {
         let prompt = w.cli.prompt(&self.net, id);
         let mut submitted = None;
-        console_ui(ui, ("cli", id), &mut w.cli_con, &prompt, &mut submitted);
+        let (net, cli) = (&self.net, &w.cli);
+        let complete = |line: &str| cli.complete(net, id, line);
+        let help_key = cli.mode != CliMode::EnablePassword;
+        console_ui(ui, ("cli", id), &mut w.cli_con, &prompt, &mut submitted, Some(&complete), help_key);
         if let Some(line) = submitted {
             let echo = if w.cli.mode == CliMode::EnablePassword { String::new() } else { line.clone() };
             let out = w.cli.execute(&mut self.net, id, &line);
+            // Come in IOS, dopo l'help con ? la riga resta scritta per continuare il comando.
+            if let Some(before) = line.trim_start().strip_suffix('?')
+                && help_key
+            {
+                w.cli_con.input = before.to_string();
+                w.cli_con.cursor_end = true;
+            }
             // La configurazione può essere cambiata: i moduli di Config si ricaricano.
             w.loaded = None;
             w.cli_con.log.push_str(&format!("{prompt}{echo}\n"));
@@ -1032,7 +1044,7 @@ impl NptApp {
             if ui.small_button("Copia tutto").clicked() {
                 ui.ctx().copy_text(w.cli_con.log.clone());
             }
-            ui.label(RichText::new("↑/↓ cronologia · ? help · abbreviazioni ammesse (conf t, int g0/0, sh ip int br)").small().weak());
+            ui.label(RichText::new("↑/↓ cronologia · Tab completa · ? help · help · abbreviazioni ammesse (conf t, int g0/0, sh ip int br)").small().weak());
         });
     }
 
@@ -1068,7 +1080,7 @@ impl NptApp {
             DesktopApp::IpConfig => self.ip_config_app(ui, id, w),
             DesktopApp::Prompt => {
                 let mut submitted = None;
-                console_ui(ui, ("host", id), &mut w.host_con, HOST_PROMPT, &mut submitted);
+                console_ui(ui, ("host", id), &mut w.host_con, HOST_PROMPT, &mut submitted, None, false);
                 if let Some(line) = submitted {
                     w.host_con.log.push_str(&format!("{HOST_PROMPT}{line}\n"));
                     if matches!(line.trim().to_ascii_lowercase().as_str(), "cls" | "clear") {
@@ -1388,7 +1400,17 @@ impl NptApp {
 // ----------------------------------------------------------------------
 
 /// Console testuale con riga di input, cronologia e scorrimento automatico.
-fn console_ui(ui: &mut egui::Ui, salt: (&str, DeviceId), con: &mut Console, prompt: &str, submitted: &mut Option<String>) {
+/// Console a riga di comando. `complete` (tasto Tab) e `help_key` (il `?` risponde subito,
+/// senza Invio, come in IOS) servono alla CLI di router e switch.
+fn console_ui(
+    ui: &mut egui::Ui,
+    salt: (&str, DeviceId),
+    con: &mut Console,
+    prompt: &str,
+    submitted: &mut Option<String>,
+    complete: Option<&dyn Fn(&str) -> Option<String>>,
+    help_key: bool,
+) {
     let bg = Color32::from_rgb(18, 22, 28);
     let fg = Color32::from_rgb(220, 226, 232);
     let font = FontId::monospace(13.0);
@@ -1413,6 +1435,8 @@ fn console_ui(ui: &mut egui::Ui, salt: (&str, DeviceId), con: &mut Console, prom
                     .font(font.clone())
                     .text_color(fg)
                     .frame(egui::Frame::NONE)
+                    // Con un completamento il Tab resta alla riga di comando invece di spostare il focus.
+                    .lock_focus(complete.is_some())
                     .desired_width(f32::INFINITY),
             );
             if con.focus {
@@ -1420,17 +1444,41 @@ fn console_ui(ui: &mut egui::Ui, salt: (&str, DeviceId), con: &mut Console, prom
                 con.focus = false;
             }
             if resp.has_focus() {
+                if let Some(f) = complete
+                    && ui.input(|i| i.key_pressed(egui::Key::Tab))
+                    && let Some(done) = f(&con.input)
+                {
+                    con.input = done;
+                    con.cursor_end = true;
+                }
+                // "?" alla fine della riga: help immediato.
+                if help_key && resp.changed() && con.input.ends_with('?') {
+                    *submitted = Some(std::mem::take(&mut con.input));
+                    con.hist_pos = None;
+                }
+            }
+            if con.cursor_end {
+                con.cursor_end = false;
+                if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+                    let end = egui::text::CCursor::new(con.input.chars().count());
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    st.store(ui.ctx(), id);
+                }
+            }
+            if resp.has_focus() {
                 let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
                 if up && !con.history.is_empty() {
                     let p = con.hist_pos.map(|p| p.saturating_sub(1)).unwrap_or(con.history.len() - 1);
                     con.hist_pos = Some(p);
                     con.input = con.history[p].clone();
+                    con.cursor_end = true;
                 }
                 if down {
                     if let Some(p) = con.hist_pos {
                         if p + 1 < con.history.len() {
                             con.hist_pos = Some(p + 1);
                             con.input = con.history[p + 1].clone();
+                            con.cursor_end = true;
                         } else {
                             con.hist_pos = None;
                             con.input.clear();
