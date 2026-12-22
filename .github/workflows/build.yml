@@ -43,6 +43,22 @@ jobs:
           tar -C out -czf npt-easy-linux-x86_64.tar.gz npt-easy-linux
       - uses: actions/upload-artifact@v4
         with: { name: npt-easy-linux, path: npt-easy-linux-x86_64.tar.gz }
+      # AppImage: un solo file eseguibile che parte su quasi tutte le distribuzioni.
+      - name: AppImage
+        run: |
+          A=AppDir
+          mkdir -p $A/usr/bin $A/usr/share/applications $A/usr/share/icons/hicolor/512x512/apps
+          cp target/release/npt-app $A/usr/bin/
+          cp assets/npt-easy.desktop $A/ && cp assets/npt-easy.desktop $A/usr/share/applications/
+          cp web/icona-512.png $A/npt-easy.png && cp web/icona-512.png $A/usr/share/icons/hicolor/512x512/apps/npt-easy.png
+          ln -s npt-easy.png $A/.DirIcon
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/npt-app" "$@"\n' > $A/AppRun
+          chmod +x $A/AppRun
+          curl -sSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run $A npt-easy-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with: { name: npt-easy-appimage, path: npt-easy-linux-x86_64.AppImage }
 
   windows:
     needs: test
